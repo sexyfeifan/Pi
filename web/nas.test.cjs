@@ -1,0 +1,704 @@
+// Offline DOM integration check with jsdom@26.1.0. The entire fetch surface is stubbed.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { JSDOM, VirtualConsole } = require("jsdom");
+const read = name => fs.readFileSync(path.join(__dirname, "../cinebridge/static", name), "utf8");
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const fake = c => "magnet:?xt=urn:btih:" + c.repeat(40);
+const response = (obj, status = 200) => ({ ok: status === 200, status, json: async () => obj, text: async () => JSON.stringify(obj) });
+
+async function searchFixture(t, width, opts = {}) {
+  const errors = [];
+  const console = new VirtualConsole();
+  console.on("jsdomError", err => errors.push(err.message));
+  const dom = new JSDOM(read("index.html"), {
+    url: "http://fixture.invalid/", pretendToBeVisual: true, runScripts: "outside-only", virtualConsole: console,
+  });
+  const w = dom.window;
+  t.after(() => { w.close(); assert.deepEqual(errors, []); });
+  if (opts.stored !== undefined) w.localStorage.setItem("pi.sources.v1", opts.stored);
+  const doc = w.document;
+  const $ = sel => doc.querySelector(sel);
+  const all = sel => [...doc.querySelectorAll(sel)];
+  const trigger = (el, name) => el.dispatchEvent(new w.Event(name, { bubbles: true, cancelable: true }));
+  const change = (el, value) => { el.value = value; trigger(el, "change"); };
+  const styles = doc.createElement("style");
+  styles.textContent = read("style.css") + read("nas.css");
+  doc.head.appendChild(styles);
+  w.innerWidth = width;
+  w.CSS = { escape: encodeURIComponent };
+  w.requestAnimationFrame = () => 0;
+  w.HTMLCanvasElement.prototype.getContext = () => new Proxy({
+    createImageData: () => ({ data: [] }), measureText: () => ({ width: 0 })
+  }, { get: (obj, key) => obj[key] || (() => ({ addColorStop() {} })) });
+  w.HTMLCanvasElement.prototype.toDataURL = () => "data:,";
+  w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  w.HTMLDialogElement.prototype.close = function () { this.open = false; };
+  doc.execCommand = () => true;
+  const tasks = [];
+  const requests = [];
+  const ready = opts.ready || { thunder: true, motrix: true };
+  let respond;
+  const titles = ["演示 1948 2160p", "剧名 S01E02 1080p", "影集 第二季", "剧场版", "片名", "电影"];
+  const items = opts.items || titles.map((title, index) => ({ id: "r" + index, title, name: title, magnet: fake("abcdef"[index]), resolution: index ? 1080 : 2160 }));
+  w.fetch = async (url, init) => {
+    if (url === "/api/cue/state") return response({
+      mode: "magnet", has_115: false, has_source: true, douban: { enabled: true, user_id: "1" },
+      tasks: [], connections: [], watchlist: [{ id: "w", title: "想看", status: "ready_magnet", best_magnet: fake("1") }]
+    });
+    if (url.startsWith("/api/search?")) return response({ items });
+    if (url === "/api/nas/tasks") return response({ tasks: structuredClone(tasks), ready, engines: opts.engines });
+    if (url === "/api/nas/download") {
+      requests.push({ url, init });
+      return new Promise(resolve => { respond = resolve; });
+    }
+    errors.push("Unexpected route");
+    throw new Error();
+  };
+  w.eval(read("app.js") + read("nas.js"));
+  await tick();
+  assert.equal(all(".nas-top").length, 1);
+  async function search(title) {
+    $("#search-input").value = title;
+    trigger($("#search-form"), "submit");
+    await tick();
+  }
+  await search("无网络的本地演示");
+  const action = (num, sel = ".nas-send") => $('[data-row-rid="r' + num + '"] ' + sel);
+  const visible = () => all(".row-item[data-row-rid]").filter(row => !row.hidden).map(row => row.dataset.rowRid).sort();
+  const check = value => $('.pi-pref input[value="' + value + '"]');
+  return { w, $, all, search, action, visible, check, change, titles, items, tasks, requests, respond: data => respond(data) };
+}
+
+for (const width of [390, 1280]) test("Pi UI at " + width, async t => {
+  const { $, all, action, change, titles, items, tasks, requests, respond } = await searchFixture(t, width);
+  assert.equal(all(".nas-send").length, items.length);
+  assert.equal(all(".nas-tools").length, 1);
+  assert.equal(action(1, ".nas-tv").hidden, false);
+  assert.equal(action(2, ".nas-tv").hidden, false);
+  assert.equal(action(0, ".nas-tv").hidden, true);
+  action(0).click();
+  action(0).click();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].init.method, "POST");
+  assert.equal(requests[0].init.headers["X-Cue-Request"], "1");
+  assert.deepEqual(JSON.parse(requests[0].init.body), { rid: "r0", title: titles[0], downloader: "auto", kind: "movie" });
+  $('[data-res="2160"]').click();
+  await tick();
+  assert.equal(all(".nas-send").length, 1);
+  assert.ok(action(0).disabled);
+  tasks.push({ id: "a", status: "downloading", progress: 39.4, downloader: "thunder", title: "<img src=x onerror=alert(1)>", message: fake("a") });
+  respond(response({ task: tasks[0], duplicate: false }));
+  await tick();
+  action(0).click();
+  await tick();
+  assert.equal(requests.length, 1);
+  assert.ok($("#nas-panel").open);
+  assert.equal($("#nas-panel progress").value, 39.4);
+  assert.match($(".nas-progress").textContent, /39\.40%/);
+  assert.equal($(".nas-seeds").textContent, "做种 未提供");
+  assert.equal($("#nas-panel img"), null);
+  assert.ok(!$("#nas-panel").textContent.includes("magnet:"));
+  tasks[0].status = "published";
+  $("#nas-panel .text-link").click();
+  await tick();
+  assert.match($("#nas-panel").textContent, /已放入待入库目录/);
+  assert.doesNotMatch($("#nas-panel").textContent, /已入库/);
+  $("#nas-panel .icon-close").click();
+  $('[data-res="all"]').click();
+  await tick();
+  change($(".nas-choice select"), "motrix");
+  action(1).click();
+  assert.equal(JSON.parse(requests[1].init.body).downloader, "motrix");
+  assert.equal(JSON.parse(requests[1].init.body).kind, "tv");
+  respond(response({ detail: "failed " + fake("d") }, 500));
+  await tick();
+  assert.doesNotMatch($(".nas-notice").textContent, /magnet:/);
+  action(1).click();
+  assert.equal(requests.length, 2);
+  $("#nas-panel .icon-close").click();
+  change($(".nas-choice select"), "thunder");
+  change(all(".nas-choice select")[1], "tv");
+  action(3).click();
+  assert.equal(JSON.parse(requests[2].init.body).downloader, "thunder");
+  assert.equal(JSON.parse(requests[2].init.body).kind, "tv");
+  respond(response({ detail: "不可投递" }, 422));
+  await tick();
+  assert.equal(action(3).textContent, "下载到 NAS");
+  assert.match($(".nas-notice").textContent, /不可投递/);
+  action(0, '[data-action="copy-magnet"]').click();
+  await tick();
+  assert.match($("#toast-text").textContent, /已复制磁力/);
+  assert.equal(requests.length, 3);
+  $("#open-sheet-btn").click();
+  await tick();
+  assert.equal(all(".nas-send").length, 1);
+  $(".nas-send").click();
+  assert.deepEqual(JSON.parse(requests[3].init.body), { magnet: fake("1"), title: "想看", downloader: "thunder", kind: "movie" });
+  respond(response({ task: tasks[0], duplicate: true }));
+  await tick();
+  assert.match($(".nas-notice").textContent, /任务已存在/);
+});
+
+function source(id, resolution, language) {
+  const title = ["示例影片 2024", resolution && resolution + "p", language, "版本" + id].filter(Boolean).join(" ");
+  const magnet = "magnet:?xt=urn:btih:" + (id + 1).toString(16).padStart(40, "0");
+  return { id: "r" + id, title, name: title, resolution, magnet };
+}
+const variants = () => [
+  source(0, 2160, "简中 国语"), source(1, 1080, "繁中"), source(2, 2160, "日语"),
+  source(3, 720, "粤语"), source(4, null, "英语"), source(5, 1080, "ENG")
+];
+
+test("Quality and language filters, hidden state, show-all and reset are local only", async t => {
+  const { w, $, all, action, search, check, visible, requests } =
+    await searchFixture(t, 390, { items: variants(), stored: "malformed" });
+  assert.deepEqual(visible(), ["r0", "r1", "r2", "r5"]);
+  assert.match($(".pi-match").textContent, /4 \/ 6/);
+  assert.equal(check("2160").checked, true);
+  assert.equal(check("1080").checked, true);
+  assert.equal(check("720").checked, false);
+  assert.equal(action(3).closest(".row-item").getAttribute("aria-hidden"), "true");
+  assert.equal(all(".pi-pref").length, 1);
+  $(".pi-pref summary").click();
+  check("zh").click();
+  assert.deepEqual(visible(), ["r0", "r1"]);
+  check("zh").click();
+  check("zh-audio").click();
+  assert.deepEqual(visible(), ["r0"]);
+  check("ja").click();
+  assert.deepEqual(visible(), ["r0", "r2"]);
+  check("2160").click();
+  assert.deepEqual(visible(), []);
+  assert.match($(".pi-match").textContent, /未找到符合偏好/);
+  check("1080").click();
+  assert.ok(check("1080").checked);
+  assert.match($(".nas-notice").textContent, /至少选择一种清晰度/);
+  $(".pi-all").click();
+  assert.equal(visible().length, 6);
+  assert.equal(action(3).closest(".row-item").hasAttribute("aria-hidden"), false);
+  $(".pi-all").click();
+  assert.deepEqual(visible(), []);
+  check("en").click();
+  assert.deepEqual(visible(), ["r5"]);
+  check("720").click();
+  check("zh-yue").click();
+  assert.deepEqual(visible(), ["r3", "r5"]);
+  const prefs = () => JSON.parse(w.localStorage.getItem("pi.sources.v1"));
+  assert.deepEqual(prefs(), {qualities:[1080,720], languages:["zh-audio","ja","en","zh-yue"]});
+  $(".pi-auto input").click();
+  $(".pi-all").click();
+  await search("另一部演示片");
+  assert.deepEqual(visible(), ["r3", "r5"]);
+  assert.equal($(".pi-auto input").checked, false);
+  assert.equal($(".pi-auto-note").hidden, true);
+  $(".pi-pref-body button").click();
+  assert.deepEqual(prefs(), {qualities:[2160,1080], languages:[]});
+  assert.deepEqual(visible(), ["r0", "r1", "r2", "r5"]);
+  assert.equal(requests.length, 0);
+});
+
+test("An opt-in fallback plan uses only allowed resource IDs, in quality order, with a hard cap", async t => {
+  const items = [...variants(), ...Array.from({length:24}, (_,i) => source(i+6, i%3 ? 1080 : 2160, "简中"))];
+  const stored = JSON.stringify({qualities:[7200,1080,2160], languages:["zh-Hans","unknown"], auto:true});
+  const { $, all, action, requests, respond, visible, change } = await searchFixture(t, 1280, {items, stored});
+  assert.equal(visible().length, 25);
+  assert.equal($(".pi-auto input").checked, false);
+  assert.equal($(".pi-auto-note").hidden, true);
+  $(".pi-auto input").click();
+  assert.match($(".pi-pref summary").textContent, /自动换源已开启/);
+  assert.equal($(".pi-auto-note").hidden, false);
+  assert.match($(".pi-auto-note").textContent, /暂停原任务.*3 个备用源/);
+  assert.equal(requests.length, 0);
+  change($(".nas-choice select"), "motrix");
+  $(".pi-all").click();
+  action(2).click();
+  assert.equal(requests.length, 0);
+  assert.match($(".nas-notice").textContent, /不符合自动换源偏好/);
+  action(0).click();
+  action(0).click();
+  assert.equal(requests.length, 1);
+  const request = requests[0];
+  assert.equal(request.init.headers["X-Cue-Request"], "1");
+  assert.equal(request.url, "/api/nas/download");
+  const body = JSON.parse(request.init.body);
+  const expected = all(".row-item[data-row-rid]").map(el => el.dataset.rowRid)
+    .filter(rid => Number(rid.slice(1)) >= 6)
+    .sort((a,b) => items[Number(b.slice(1))].resolution - items[Number(a.slice(1))].resolution)
+    .slice(0,20);
+  assert.deepEqual(body, {
+    title: items[0].title, kind:"movie", downloader:"motrix", rid:"r0",
+    auto_source:{qualities:[2160,1080], languages:["zh-Hans"], candidates:expected}
+  });
+  assert.equal(body.auto_source.candidates.length, 20);
+  assert.doesNotMatch(request.init.body, /magnet:|btih/);
+  respond(response({task:{id:"job1", status:"queued", downloader:"motrix"}}));
+  await tick();
+});
+
+for (const engine of ["motrix","thunder"]) test("Only the configured " + engine + " engine is selectable and submitted", async t => {
+  const { $, all, tasks, requests, action, respond } = await searchFixture(t, 390,
+    { engines:[engine], ready:{[engine]:true} });
+  assert.equal($(".nas-top").hidden, false);
+  assert.deepEqual(all('[aria-label="NAS 下载器"] option').map(o => o.value), [engine]);
+  assert.equal($(".nas-choice select").value, engine);
+  assert.ok($(".pi-auto"));
+  action(0).click();
+  assert.equal(requests.length, 1);
+  const sent = JSON.parse(requests[0].init.body);
+  assert.equal(sent.downloader, engine);
+  assert.equal(sent.auto_source, undefined);
+  tasks.push({ id:"job1", title:sent.title, downloader:engine, status:"queued", can_replace:true });
+  respond(response({task:tasks[0]}));
+  await tick();
+  $(".nas-top").click();
+  await tick();
+  assert.equal(all(".nas-service .badge").length, 1);
+  assert.equal($(".nas-switch"), null);
+  $(".nas-replace").click();
+  await tick();
+  assert.deepEqual(all(".nas-target option").map(o => o.value), [engine]);
+  assert.equal($(".nas-target select").value, engine);
+  assert.equal(requests.length, 1);
+});
+
+test("Replacing a task from a retired engine selects the remaining configured engine", async t => {
+  const { $, tasks, requests } = await searchFixture(t, 390, { engines:["motrix"], ready:{motrix:true} });
+  tasks.push({ id:"old", title:"示例影片", downloader:"thunder", status:"paused", can_replace:true });
+  $(".nas-top").click();
+  await tick();
+  $(".nas-replace").click();
+  await tick();
+  assert.equal($(".nas-target select").value, "motrix");
+  assert.match($(".nas-confirm").textContent, /Motrix/);
+  assert.equal(requests.length, 0);
+});
+
+test("No supported download engines leaves preferences, copy and local open usable", async t => {
+  const { $, action, visible, check, requests } = await searchFixture(t, 390, { engines:[], ready:{} });
+  assert.equal($(".nas-top").hidden, true);
+  assert.equal($(".nas-tools, .nas-send, .nas-tv, .pi-auto, .pi-auto-note"), null);
+  assert.ok(action(0, '[data-action="open-magnet"]'));
+  check("1080").click();
+  assert.deepEqual(visible(), ["r0"]);
+  action(0, '[data-action="copy-magnet"]').click();
+  await tick();
+  assert.match($("#toast-text").textContent, /已复制磁力/);
+  $("#open-sheet-btn").click();
+  await tick();
+  assert.ok($('[data-action="copy-raw-magnet"]'));
+  assert.equal($(".nas-tools, .nas-send, .pi-pref"), null);
+  assert.equal(requests.length, 0);
+});
+
+async function taskFixture(t, secure = true) {
+  const errors = [], requests = [], notifications = [];
+  const console = new VirtualConsole();
+  console.on("jsdomError", err => errors.push(err.message));
+  const dom = new JSDOM(read("index.html"), {
+    url: (secure ? "https" : "http") + "://fixture.invalid/", pretendToBeVisual: true, runScripts: "outside-only", virtualConsole: console
+  });
+  const w = dom.window;
+  t.after(() => { w.close(); assert.deepEqual(errors, []); });
+  Object.defineProperty(w, "isSecureContext", { value: secure });
+  w.Notification = class {
+    static permission = "default";
+    static async requestPermission() { this.permission = "granted"; return this.permission; }
+    constructor(title, options) { notifications.push([title, options.body]); }
+  };
+  w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+  w.HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new w.Event("close")); };
+  const $ = sel => w.document.querySelector(sel);
+  const all = sel => [...w.document.querySelectorAll(sel)];
+  const trigger = (el, name) => el.dispatchEvent(new w.Event(name, { bubbles: true, cancelable: true }));
+  const task = {
+    id: "a", title: "片名", downloader: "thunder", kind: "movie", status: "downloading", progress: 6.749,
+    speed: 1048576, downloaded: 2 * 1024 ** 3, total: 30 * 1024 ** 3, seeds: 0, peers: 3,
+    sampled_at: Date.now() / 1000, stalled: false, zero_since: null,
+    can_switch: true, can_replace: true, source_rid: "source-a"
+  };
+  const tasks = [task];
+  let respond;
+  const results = [
+    { id: "source-a", name: "原资源" }, { id: "source-b", name: "<img src=x onerror=alert(1)>", title: "资源二", year: 2024, size: 1048576, magnet: fake("b") },
+    { id: "source-b", name: "重复资源" }, { id: "source-c", title: "资源三", resolution: 2160 },
+    { id: "source-d", title: fake("c") }
+  ];
+  w.fetch = async (url, init) => {
+    if (url === "/api/nas/tasks") return response({ tasks: structuredClone(tasks), ready: { thunder: true, motrix: true } });
+    requests.push({ url, init });
+    if (url.startsWith("/api/search?")) return response({ items: results });
+    if (["/api/nas/switch", "/api/nas/replace", "/api/nas/delete-preview", "/api/nas/delete", "/api/nas/download"].includes(url)) {
+      return new Promise(resolve => { respond = resolve; });
+    }
+    errors.push("Unexpected route");
+    throw new Error();
+  };
+  w.eval(read("nas.js"));
+  await tick();
+  const refresh = async () => { $("#nas-panel .dialog-head .text-link").click(); await tick(); };
+  const open = async () => { $(".nas-top").click(); await tick(); };
+  const finish = async (payload, code = 200) => { respond(response(payload, code)); await tick(); };
+  return { $, all, open, task, tasks, trigger, requests, notifications, refresh, finish, w };
+}
+
+test("Auto fallback warns once when candidates run out after an existing stall", async t => {
+  const { $, open, task, notifications, refresh } = await taskFixture(t);
+  await open();
+  $(".nas-notify").click();
+  await tick();
+  Object.assign(task, { auto_source:true, auto_status:"watching", auto_remaining:2,
+    stalled:true, speed:0, zero_since:Date.now() / 1000 - 650 });
+  await refresh();
+  assert.equal(notifications.length, 1);
+  assert.match($(".pi-auto-state").textContent, /剩余 2 个候选/);
+  Object.assign(task, { auto_status:"exhausted", auto_remaining:0, auto_message:"候选已耗尽" });
+  await refresh();
+  await refresh();
+  assert.equal($(".pi-auto-state").textContent, "候选已耗尽");
+  assert.equal(notifications.length, 2);
+  assert.match(notifications[1][1], /候选已用尽/);
+  assert.equal($(".nas-alert-summary").hidden, false);
+  task.stalled = false;
+  await refresh();
+  assert.equal(notifications.length, 2);
+  assert.equal($(".nas-alert-count").hidden, false);
+  task.status = "published";
+  await refresh();
+  assert.equal($(".nas-alert-count").hidden, true);
+  assert.equal($(".nas-alert-summary").hidden, true);
+});
+
+test("Two decimals, real zero vs missing seeds, stall alert once per episode, opt-in tab notices", async t => {
+  const { $, open, task, notifications, refresh, w } = await taskFixture(t);
+  assert.equal(w.Notification.permission, "default");
+  await open();
+  assert.equal($(".nas-speed").textContent, "1.00 MiB/s");
+  assert.equal($(".nas-size").textContent, "已下 2.00 GiB / 30.00 GiB");
+  assert.equal($(".nas-seeds").textContent, "做种 0 人");
+  assert.match($(".nas-progress").textContent, /6\.75%/);
+  $(".nas-notify").click();
+  await tick();
+  $("#nas-panel .icon-close").click();
+  Object.assign(task, { seeds: null, stalled: true, speed: 0, zero_since: Date.now() / 1000 - 660 });
+  await refresh();
+  assert.equal($(".nas-top .num").textContent, "NAS 任务 1");
+  assert.equal($(".nas-alert-count").textContent, "停滞 1");
+  assert.match($(".nas-notice").textContent, /已停滞至少 10 分钟/);
+  assert.equal($(".nas-notice").hidden, false);
+  assert.equal(notifications.length, 1);
+  assert.doesNotMatch(JSON.stringify(notifications), /片名|magnet:/);
+  await open();
+  assert.match($(".nas-stalled .nas-stall-label").textContent, /11 分钟/);
+  assert.equal($(".nas-stalled .nas-speed").textContent, "0 B/s");
+  assert.equal($(".nas-seeds").textContent, "做种 未提供");
+  assert.equal(notifications.length, 1);
+  task.stalled = false;
+  await refresh();
+  assert.equal($(".nas-alert-count").hidden, true);
+  task.stalled = true;
+  await refresh();
+  assert.equal(notifications.length, 2);
+  $(".nas-notify").click();
+  task.stalled = false;
+  await refresh();
+  task.stalled = true;
+  await refresh();
+  assert.equal(notifications.length, 2);
+});
+
+test("Switch only on explicit confirmation, no duplicate writes while waiting, replaced remains visible", async t => {
+  const { $, open, task, tasks, requests, refresh, finish } = await taskFixture(t, false);
+  await open();
+  assert.equal($(".nas-notify"), null);
+  $(".nas-switch").click();
+  assert.equal(requests.length, 0);
+  assert.match($(".nas-caution").textContent, /保留原下载，不会自动暂停/);
+  assert.match($(".nas-caution").textContent, /只有新任务/);
+  $(".nas-confirm").click();
+  $(".nas-confirm").click();
+  await refresh();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "/api/nas/switch");
+  assert.equal(requests[0].init.mode, "same-origin");
+  assert.equal(requests[0].init.method, "POST");
+  assert.equal(requests[0].init.headers["X-Cue-Request"], "1");
+  assert.deepEqual(JSON.parse(requests[0].init.body), { id: "a" });
+  Object.assign(task, { status: "replaced", can_switch: false, can_replace: false });
+  tasks.unshift({ ...task, id: "b", downloader: "motrix", status: "queued" });
+  await finish({ task: tasks[0], duplicate: false });
+  assert.match($(".row-list").textContent, /已切换/);
+  assert.match($(".row-list").textContent, /不再交接入库/);
+  assert.equal($(".nas-switch"), null);
+  assert.equal($(".nas-replace"), null);
+});
+
+test("Replacement uses same-origin Cue search, retains input across polls and excludes current source", async t => {
+  const { $, all, open, task, requests, refresh, finish, trigger } = await taskFixture(t);
+  await open();
+  $(".nas-replace").click();
+  const input = $(".nas-find input");
+  assert.equal(input.value, "片名");
+  const target = $(".nas-target select");
+  assert.equal(target.value, "thunder");
+  assert.deepEqual(all(".nas-target option").map(o => o.value), ["thunder", "motrix"]);
+  target.value = "motrix";
+  trigger(target, "change");
+  assert.match($(".nas-confirm").textContent, /Motrix/);
+  assert.equal(requests.length, 1);
+  assert.equal(requests.shift().url, "/api/search?q=" + encodeURIComponent("片名"));
+  input.value = "新片名 & 2026";
+  trigger(input, "input");
+  await refresh();
+  assert.equal($(".nas-find input"), input);
+  assert.equal($(".nas-target select"), target);
+  assert.equal(target.value, "motrix");
+  assert.equal(input.value, "新片名 & 2026");
+  trigger($(".nas-find"), "submit");
+  await tick();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "/api/search?q=" + encodeURIComponent(input.value));
+  assert.equal(requests[0].init.mode, "same-origin");
+  assert.equal(requests[0].init.method, "GET");
+  assert.equal(all(".nas-candidate").length, 2);
+  assert.doesNotMatch($(".nas-results").innerHTML, /原资源|重复资源|magnet:/);
+  assert.equal($(".nas-results img"), null);
+  assert.ok($(".nas-confirm").disabled);
+  $(".nas-candidate").click();
+  await refresh();
+  assert.equal($(".nas-candidate").getAttribute("aria-pressed"), "true");
+  assert.equal($(".nas-confirm").disabled, false);
+  task.can_replace = false;
+  await refresh();
+  assert.ok($(".nas-confirm").disabled);
+  task.can_replace = true;
+  await refresh();
+  $(".nas-confirm").click();
+  $(".nas-confirm").click();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].url, "/api/nas/replace");
+  assert.deepEqual(JSON.parse(requests[1].init.body), { id: "a", rid: "source-b", downloader: "motrix" });
+  await finish({ detail: fake("e") }, 503);
+  assert.doesNotMatch($("#nas-panel").textContent, /magnet:/);
+  assert.match($(".nas-feedback").textContent, /结果未知/);
+  assert.equal($(".nas-replace"), null);
+  assert.equal($(".nas-switch"), null);
+});
+
+test("Task action visibility, TV download only, cancel and HTTP rejection are safe", async t => {
+  const { $, open, task, requests, finish } = await taskFixture(t);
+  Object.assign(task, { kind: "tv", can_replace: false });
+  await open();
+  assert.equal($(".nas-replace"), null);
+  $(".nas-switch").click();
+  assert.match($(".nas-caution").textContent, /剧集仅下载/);
+  $(".nas-editor .text-link").click();
+  assert.equal(requests.length, 0);
+  $(".nas-switch").click();
+  $(".nas-confirm").click();
+  await finish({ detail: "暂不可操作" }, 409);
+  assert.equal($(".nas-feedback").textContent, "暂不可操作");
+  assert.ok($(".nas-switch"));
+});
+
+test("One click finds other sources from a release title without selecting one", async t => {
+  const { $, open, task, requests } = await taskFixture(t);
+  task.title = "测试影片[HDR+杜比视界双版本][国英多音轨";
+  await open();
+  $(".nas-replace").click();
+  await tick();
+  assert.equal($(".nas-find input").value, "测试影片");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "/api/search?q=" + encodeURIComponent("测试影片"));
+  assert.equal(requests[0].init.method, "GET");
+  assert.ok($(".nas-confirm").disabled);
+  assert.equal($(".nas-candidate[aria-pressed=true]"), null);
+});
+
+const deletionPreview = (extra = {}) => ({
+  id: "a", title: "片名", downloader: "thunder", name: "演示文件.mkv", is_dir: false,
+  downloaded: 2 * 1024 ** 3, total: 30 * 1024 ** 3,
+  confirmation: "fixture-ticket-never-display", expires_at: Math.floor(Date.now() / 1000) + 120, ...extra
+});
+
+test("Deletion requires an exact preview and a separate click. Old search buttons release only on success", async t => {
+  const { $, open, task, tasks, requests, finish, refresh, w } = await taskFixture(t);
+  task.can_delete = true;
+  $("#drawer-content").innerHTML = '<div class="drawer-head"></div><div class="row-item"><div class="row-title">片名</div><div class="row-sub"></div><div class="row-actions"><button data-action="copy-magnet" data-rid="source-a">复制磁力</button></div></div>';
+  await tick();
+  $(".nas-send").click();
+  await finish({ task, duplicate: false });
+  assert.equal(requests.shift().url, "/api/nas/download");
+  assert.equal($(".nas-send").textContent, "下载中");
+  await open();
+  const start = $(".nas-delete");
+  start.click();
+  start.click();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "/api/nas/delete-preview");
+  assert.deepEqual(JSON.parse(requests[0].init.body), { id: "a" });
+  assert.ok($(".nas-delete-confirm").disabled);
+  const preview = deletionPreview({ name: "演示文件夹 <img src=x>", is_dir: true });
+  await finish(preview);
+  assert.equal($(".nas-delete-card img"), null);
+  assert.ok($(".nas-delete-card").textContent.includes(preview.name));
+  assert.match($(".nas-delete-card").textContent, /迅雷/);
+  assert.match($(".nas-delete-card").textContent, /文件夹及其全部内容/);
+  assert.match($(".nas-delete-card").textContent, /无法恢复/);
+  assert.match($(".nas-delete-card").textContent, /2\.00 GiB \/ 30\.00 GiB/);
+  assert.ok(!w.document.body.innerHTML.includes(preview.confirmation));
+  assert.equal(w.document.activeElement, $(".nas-delete-back"));
+  const confirm = $(".nas-delete-confirm");
+  await refresh();
+  assert.equal(confirm, $(".nas-delete-confirm"));
+  assert.equal(requests.length, 1);
+  confirm.click();
+  confirm.click();
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].url, "/api/nas/delete");
+  assert.deepEqual(JSON.parse(requests[1].init.body), { id: "a", confirmation: preview.confirmation });
+  for (const r of requests) {
+    assert.equal(r.init.method, "POST");
+    assert.equal(r.init.mode, "same-origin");
+    assert.equal(r.init.headers["X-Cue-Request"], "1");
+  }
+  tasks.length = 0;
+  await finish({ deleted: true, id: "a" });
+  assert.equal($(".nas-task"), null);
+  assert.match($(".nas-feedback").textContent, /已删除/);
+  assert.equal($(".nas-send").textContent, "下载到 NAS");
+});
+
+test("Back, closing during preview, expired tickets and state changes never send delete", async t => {
+  const { $, task, open, requests, finish, refresh } = await taskFixture(t);
+  task.can_delete = true;
+  await open();
+  $(".nas-delete").click();
+  await finish(deletionPreview());
+  assert.match($(".nas-delete-details").textContent, /演示文件.mkv/);
+  const detached = $(".nas-delete-confirm");
+  $(".nas-delete-back").click();
+  detached.click();
+  $(".nas-delete").click();
+  $("#nas-panel .icon-close").click();
+  await finish(deletionPreview());
+  await open();
+  assert.equal($(".nas-delete-confirm"), null);
+  $(".nas-delete").click();
+  await finish(deletionPreview({ expires_at: Math.floor(Date.now() / 1000) - 1 }));
+  assert.ok($(".nas-delete-confirm").disabled);
+  assert.match($(".nas-editor").textContent, /确认已过期/);
+  $(".nas-delete-back").click();
+  $(".nas-delete").click();
+  await finish(deletionPreview());
+  task.can_delete = false;
+  await refresh();
+  assert.ok($(".nas-delete-confirm").disabled);
+  $(".nas-delete-confirm").click();
+  $(".nas-delete-back").click();
+  assert.equal($(".nas-delete"), null);
+  assert.equal(requests.length, 4);
+  assert.ok(requests.every(r => r.url === "/api/nas/delete-preview"));
+});
+
+test("Mismatched preview, service rejection and uncertain deletion do not leak receipts or retry", async t => {
+  const { $, task, open, requests, finish, refresh, w } = await taskFixture(t);
+  task.can_delete = true;
+  await open();
+  $(".nas-delete").click();
+  await finish(deletionPreview({ id: "other" }));
+  assert.equal($(".nas-delete-confirm"), null);
+  assert.match($(".nas-feedback").textContent, /未执行删除/);
+  $(".nas-delete").click();
+  await finish(deletionPreview());
+  $(".nas-delete-confirm").click();
+  await finish({ detail: deletionPreview().confirmation }, 409);
+  assert.ok($(".nas-task"));
+  assert.ok(!w.document.body.innerHTML.includes(deletionPreview().confirmation));
+  $(".nas-delete").click();
+  await finish(deletionPreview());
+  $(".nas-delete-confirm").click();
+  await finish({ detail: deletionPreview().confirmation }, 503);
+  await refresh();
+  assert.ok($(".nas-task"));
+  assert.match($(".nas-feedback").textContent, /删除结果未知/);
+  assert.equal($(".nas-delete"), null);
+  assert.ok(!w.document.body.innerHTML.includes(deletionPreview().confirmation));
+  assert.equal(requests.filter(r => r.url === "/api/nas/delete").length, 2);
+});
+
+test("Deletion is strictly opt-in. Deleting and delete_check tasks show no actions", async t => {
+  const { $, open, task, refresh } = await taskFixture(t);
+  await open();
+  assert.equal($(".nas-delete"), null);
+  task.can_delete = "true";
+  await refresh();
+  assert.equal($(".nas-delete"), null);
+  Object.assign(task, { status: "deleting", can_delete: true });
+  await refresh();
+  assert.equal($(".nas-changes"), null);
+  assert.match($(".nas-task").textContent, /正在删除/);
+  task.status = "delete_check";
+  await refresh();
+  assert.equal($(".nas-changes"), null);
+  assert.match($(".nas-task").textContent, /删除待核对/);
+});
+
+test("Motrix default can be changed to Thunder per replacement without changing other controls", async t => {
+  const { $, task, open, requests, finish, refresh, trigger } = await taskFixture(t);
+  task.downloader = "motrix";
+  $("#drawer-content").innerHTML = '<div class="drawer-head"></div><div class="row-item"><div class="row-title">片名</div><div class="row-sub"></div><div class="row-actions"><button data-action="copy-magnet" data-rid="source-a">复制磁力</button></div></div>';
+  await open();
+  $(".nas-replace").click();
+  await tick();
+  const target = $(".nas-target select");
+  assert.equal(target.value, "motrix");
+  assert.match($(".nas-confirm").textContent, /Motrix/);
+  target.value = "thunder";
+  trigger(target, "change");
+  $(".nas-candidate").click();
+  await refresh();
+  assert.equal($(".nas-target select").value, "thunder");
+  assert.match($(".nas-confirm").textContent, /迅雷/);
+  assert.equal($(".nas-choice select").value, "auto");
+  $(".nas-confirm").click();
+  assert.ok(target.disabled);
+  assert.deepEqual(JSON.parse(requests[1].init.body), { id: "a", rid: "source-b", downloader: "thunder" });
+  await finish({ detail: "本次未提交" }, 409);
+  $(".nas-replace").click();
+  assert.equal($(".nas-target select").value, "motrix");
+});
+
+test("Empty preview for a replaced download removes only its old record and keeps the new task", async t => {
+  const { $, open, task, tasks, requests, finish, refresh } = await taskFixture(t);
+  Object.assign(task, { status: "replaced", can_delete: true, downloaded: 0 });
+  tasks.push({ ...task, id: "b", title: "新任务", status: "queued", can_delete: false });
+  await open();
+  $(".nas-delete").click();
+  await finish(deletionPreview({ empty: true, name: "", is_dir: null, downloaded: 0 }));
+  assert.match($(".nas-delete-card").textContent, /尚未生成文件，仅停止并移除这条任务/);
+  assert.match($(".nas-delete-scope").textContent, /只清理原任务，已换源的新任务不受影响/);
+  assert.doesNotMatch($(".nas-delete-card").textContent, /无法恢复|永久删除/);
+  assert.equal($(".nas-delete-confirm").textContent, "确认停止并移除");
+  await refresh();
+  $(".nas-delete-confirm").click();
+  assert.deepEqual(JSON.parse(requests[1].init.body), { id: "a", confirmation: deletionPreview().confirmation });
+  tasks.shift();
+  await finish({ deleted: true, id: "a" });
+  assert.match($(".nas-feedback").textContent, /未删除文件/);
+  assert.equal($(".nas-task .row-title").textContent, "新任务");
+});
+
+test("Replaced task with files still warns of permanent deletion and protects the new download", async t => {
+  const { $, task, open, finish, requests } = await taskFixture(t);
+  Object.assign(task, { status: "replaced", can_delete: true });
+  await open();
+  $(".nas-delete").click();
+  await finish(deletionPreview({ empty: false }));
+  assert.match($(".nas-delete-warning").textContent, /永久删除/);
+  assert.match($(".nas-delete-scope").textContent, /新任务不受影响/);
+  $(".nas-delete-back").click();
+  assert.equal(requests.length, 1);
+});

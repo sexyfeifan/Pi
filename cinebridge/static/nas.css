@@ -1,0 +1,303 @@
+
+/* NAS actions for the original Cue result drawer and task window */
+.nas-top {
+  color: #b9dcff;
+  background: rgba(41, 151, 255, .12);
+}
+.nas-tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--divider);
+}
+.nas-tools .text-link { order: 2; margin-left: auto; }
+.nas-policy { color: var(--ink-soft); font-size: 12px; }
+.nas-choice {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 12px;
+  border-radius: 20px;
+  min-height: 32px;
+  background: rgba(255, 255, 255, .08);
+  color: var(--ink);
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.nas-choice::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  margin-top: -3px;
+  transform: rotate(45deg);
+  border: solid var(--ink-soft);
+  border-width: 0 1.5px 1.5px 0;
+}
+.nas-choice:focus-within { box-shadow: var(--focus-ring); }
+.nas-choice:hover { background: rgba(255, 255, 255, .14); }
+.nas-choice select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+  color-scheme: dark;
+}
+.nas-actions { gap: 8px; flex-wrap: wrap; }
+.nas-actions [data-action="copy-magnet"],
+.nas-actions [data-action="copy-raw-magnet"] {
+  background: rgba(41, 151, 255, .13);
+  color: #95cdff;
+}
+.nas-actions [data-action="copy-magnet"]:hover,
+.nas-actions [data-action="copy-raw-magnet"]:hover { background: rgba(41, 151, 255, .24); }
+.nas-actions [data-action="open-magnet"] { color: var(--ink-soft); }
+.nas-send.nas-sent { background: rgba(255,255,255,.09); color: #b9dcff; }
+.nas-notice {
+  position: fixed;
+  z-index: 68;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 14px;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  border: 1px solid var(--panel-border);
+  border-radius: 18px;
+  background: #1c1c20;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, .36);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+#nas-panel .dialog-title { margin-right: auto; }
+#nas-panel .dialog-body { padding-bottom: 20px; overscroll-behavior: contain; }
+#nas-panel .row-title, #nas-panel .nas-detail { overflow-wrap: anywhere; }
+.nas-service {
+  display: flex;
+  gap: 8px;
+  padding-block: 10px;
+  flex-wrap: wrap;
+}
+.nas-task { border-top: 1px solid var(--divider); padding-block: 13px; }
+.nas-detail, .nas-foot { font-size: 12px; color: var(--ink-soft); }
+.nas-detail { margin-top: 5px; }
+.nas-foot { padding-top: 12px; border-top: 1px solid var(--divider); }
+@media (max-width: 640px) {
+  .nas-tools { padding: 8px 16px; gap: 5px 7px; }
+  .nas-choice, .nas-tools .text-link, .nas-actions button { min-height: 36px; }
+  .nas-policy { order: 3; width: 100%; }
+  .nas-actions { gap: 6px; }
+  .nas-actions .btn-sm { padding-inline: 12px; }
+  #nas-panel .dialog-head { padding: 12px 16px; }
+  #nas-panel .dialog-body { padding-inline: 16px; padding-bottom: 16px; }
+}
+@media (max-width: 520px) {
+  .topbar-actions:has(.nas-top) #mode-pill { display:none; }
+}
+@media (max-width: 365px) {
+  .nas-tools { padding-inline: 12px; gap: 4px; }
+  .nas-choice { gap: 6px; padding-inline: 8px; font-size: 12px; }
+  .nas-actions .btn-sm { padding-inline: 9px; }
+  .nas-tools .text-link, .nas-actions .text-link { font-size: 12px; }
+  .topbar-actions:has(.nas-top) button { padding-inline: 5px; }
+}
+@media (max-height: 470px) {
+  .nas-tools { padding-block: 5px; }
+  .nas-policy { width: auto; }
+}
+
+/* Live transfer details and explicit, non-destructive task changes */
+.nas-top.nas-attention {
+  background: rgba(255, 159, 10, .16);
+  color: #ffdfa9;
+  box-shadow: inset 0 0 0 1px rgba(255, 166, 60, .3);
+}
+.nas-alert-count {
+  padding: 1px 7px;
+  border-radius: 18px;
+  font-size: 11px;
+  font-weight: 650;
+  color: #281606;
+  background: #ffbf61;
+}
+.nas-service-line, .nas-progress, .nas-find, .nas-changes, .nas-stats {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.nas-service-line { flex-wrap: wrap; gap: 0 8px; }
+.nas-notify { margin-left: auto; font-size: 12px; }
+.nas-alert-summary, .nas-caution, .nas-feedback {
+  padding: 9px 12px;
+  margin-block: 4px 9px;
+  border-radius: 10px;
+  background: rgb(255 167 53 / 10%);
+  color: #ffd193;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.nas-feedback { color: #c2e1ff; background: rgb(41 151 255 / 13%); }
+.nas-stalled { position: relative; padding-left: 13px; }
+.nas-stalled::before {
+  content: "";
+  position: absolute;
+  inset: 14px auto 14px 0;
+  width: 3px;
+  background: #ffb64f;
+  border-radius: 4px;
+}
+.nas-stall-label { color: #ffbf61; font-weight: 550; }
+.nas-progress { gap: 12px; margin-top: 6px; color: var(--ink); font-size: 12px; }
+.nas-progress .task-progress { flex: 1; width: auto; min-width: 0; }
+.nas-stalled progress::-webkit-progress-value { background: #ffbf61; }
+.nas-stalled progress::-moz-progress-bar { background: #ffbf61; }
+.nas-stats {
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+.nas-stats span { white-space: nowrap; }
+.nas-speed { color: #9ed0ff; font-weight: 550; }
+.nas-sample { font-size: 11px; }
+.nas-changes { margin-top: 9px; flex-wrap: wrap; }
+.nas-editor { padding-bottom: 16px; }
+.nas-editor-title { font-size: 16px; margin-top: 8px; }
+.nas-origin { margin: 4px 0 12px; color: var(--ink-soft); font-size: 14px; overflow-wrap: anywhere; }
+.nas-find { margin-top: 14px; }
+.nas-find input { flex: 1; min-width: 0; }
+.nas-results {
+  max-height: min(33dvh, 320px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 5px 0;
+}
+.nas-candidate {
+  position: relative;
+  padding: 10px 35px 10px 12px;
+  width: 100%;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  color: var(--ink);
+  background: transparent;
+  cursor: pointer;
+}
+.nas-candidate small { display: block; color: var(--ink-soft); margin-top: 3px; font-size: 12px; }
+.nas-candidate:hover { background: rgba(255,255,255,.06); }
+.nas-candidate[aria-pressed="true"] {
+  background: rgba(41,151,255,.14);
+  border-color: #65b7ff;
+}
+.nas-candidate[aria-pressed="true"]::after {
+  content: "✓";
+  position: absolute;
+  right: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #96cfff;
+  font-size: 16px;
+}
+.nas-confirm { margin-top: 10px; }
+@media (max-width: 640px) {
+  #nas-panel .dialog-body:focus-within { padding-bottom: 16px; }
+  #nas-panel .nas-changes button, #nas-panel .text-link { min-height: 36px; }
+  .nas-confirm { width: 100%; min-height: 42px; }
+  .nas-stats { gap: 4px 10px; }
+  .nas-service-line { gap: 0 4px; }
+  .nas-notify { margin-left: 0; }
+}
+@media (max-width: 420px) {
+  .nas-top.nas-attention { gap: 4px; padding-inline: 6px; }
+  .nas-alert-count { padding-inline: 5px; }
+  .nas-top.nas-attention .status-dot { display: none; }
+}
+@media (max-width: 355px) {
+  .topbar-inner:has(.nas-attention) .brand-name { display: none; }
+}
+
+/* The destructive action stays separate from download controls. */
+#nas-panel .nas-delete {
+  color: #ff9c94;
+  font-size: 12px;
+  margin-left: auto;
+  padding: 6px 5px;
+}
+#nas-panel .nas-delete:hover { color: #ffc2bd; }
+.nas-delete-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  gap: 9px 16px;
+  margin: 12px 0;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  padding: 14px;
+  background: rgba(255,255,255,.04);
+  font-size: 13px;
+}
+.nas-delete-details dt { color: var(--ink-soft); }
+.nas-delete-details dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; unicode-bidi: isolate; }
+.nas-delete-warning {
+  border-left: 3px solid #ff8a80;
+  border-radius: 4px 10px 10px 4px;
+  padding: 10px 12px;
+  background: rgba(255, 70, 60, .12);
+  color: #ffbfb8;
+  font-size: 13px;
+  line-height: 1.6;
+}
+#nas-panel .nas-delete-confirm { min-height: 42px; margin-top: 16px; background: #b8302c; }
+#nas-panel .nas-delete-confirm:hover:not(:disabled) { background: #cd3731; }
+@media (max-width: 420px) {
+  .nas-delete-details { gap: 8px 10px; padding: 10px; }
+  #nas-panel .nas-delete, #nas-panel .nas-delete-back { min-height: 42px; }
+}
+
+.nas-target {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 0;
+  font-size: 13px;
+}
+.nas-target select {
+  min-height: 38px;
+  min-width: 124px;
+  padding: 5px 10px;
+  background: rgba(255, 255, 255, .07);
+  border: 1px solid var(--panel-border);
+  border-radius: 10px;
+  color: var(--ink);
+  color-scheme: dark;
+}
+.nas-target option { color: var(--ink); background: #222225; }
+.nas-delete-scope { margin-top: 10px; color: var(--ink-soft); font-size: 13px; }
+
+/* Pi · result preferences */
+.pi-pref { flex:none; max-height: min(36vh,320px); overflow:auto; overscroll-behavior:contain; border-bottom:1px solid var(--divider); padding:10px 24px; font-size:13px; color:var(--ink-soft); }
+.pi-pref summary { cursor:pointer; color:var(--ink-strong); font-weight:550; line-height:1.65; }
+.pi-pref-line { display:flex; flex-wrap:wrap; margin:9px 0; padding:0; border:0; gap:6px; }
+.pi-pref-line legend { padding:0 0 6px; font-size:12px; }
+.pi-chip { cursor:pointer; display:inline-flex; align-items:center; gap:5px; padding:5px 9px; border-radius:12px; font-size:12px; background:rgba(255,255,255,.055); }
+.pi-chip:has(input:checked) { color:#ffda98; background:rgba(247,191,99,.13); }
+.pi-chip input { margin:0; accent-color:#e7ae68; }
+.pi-auto { display:flex; width:fit-content; border-radius:8px; margin:12px 0; }
+.pi-auto-note { max-width:58em; margin:6px 0 10px; font-size:12px; line-height:1.6; }
+.pi-auto-state { color:#ffdc9e; }
+.pi-matches { display:flex; align-items:center; gap:12px; margin-top:4px; font-size:12px; }
+.pi-pref [hidden],.nas-top[hidden],.row-item[data-row-rid][hidden] { display:none!important; }
+@media (max-width:650px) { .pi-pref {padding:8px 14px;} .pi-chip {padding:6px 8px;} }

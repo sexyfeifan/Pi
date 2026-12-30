@@ -1,0 +1,13 @@
+**
+!cinebridge/
+!cinebridge/**
+!nasbridge/
+!nasbridge/**
+!pyproject.toml
+!requirements.lock
+!LICENSE*
+!NOTICE*
+!README.md
+**/__pycache__
+**/*.pyc
+**/*latest.json

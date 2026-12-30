@@ -1,0 +1,207 @@
+name: pi
+
+x-pi: &pi
+  image: ${PI_IMAGE:-sexyfeifan/pi:latest}
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  init: true
+  restart: unless-stopped
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777
+
+services:
+  pi:
+    <<: *pi
+    command: ["python", "-m", "nasbridge.webapp"]
+    ports:
+      - "127.0.0.1:${PI_PORT:-8766}:8766"
+    environment:
+      CINEBRIDGE_DATA: /data
+      PI_MODE: ${PI_MODE:-standalone}
+      NAS_HOST: ${NAS_HOST:-localhost:${PI_PORT:-8766}}
+      NAS_LAN: ${NAS_LAN:-}
+      NAS_SOCKET: /ipc/nas.sock
+      PI_PUBLIC_HOST: ${PI_PUBLIC_HOST:-}
+      PI_PROXY_PEER: ${PI_PROXY_PEER:-}
+      TMDB_READ_TOKEN: ${TMDB_READ_TOKEN:-}
+    volumes:
+      - pi-data:/data
+      - ipc:/ipc:ro
+
+  # One-shot setup on dedicated volumes only. Never walk a download tree.
+  init-volumes:
+    <<: *pi
+    profiles: [thunder, motrix, both]
+    restart: "no"
+    network_mode: none
+    user: "0:0"
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID]
+    healthcheck:
+      disable: true
+    environment:
+      PI_MODE: ${PI_MODE:-standalone}
+    volumes:
+      - state:/state
+      - ipc:/ipc
+      - media:/movies
+      - motrix-data:/motrix
+      - operator:/operator
+      - thunder-downloads:/thunder
+      - thunder-data:/thunder-state
+    tmpfs:
+      - /data:rw,nosuid,nodev,noexec,size=1m,mode=0700
+    command:
+      - python
+      - -c
+      - |
+        import os, secrets, stat, tempfile
+        from pathlib import Path
+        os.umask(0o077)
+        mode = os.environ["PI_MODE"]
+        if mode not in ("thunder", "motrix", "both"):
+            raise SystemExit("Select a download mode with install.sh.")
+        def prepare(folder):
+            path = Path(folder)
+            path.mkdir(exist_ok=True)
+            if path.is_symlink() or not path.is_dir():
+                raise SystemExit("Expected a dedicated directory.")
+            os.chown(path, 10001, 10001, follow_symlinks=False)
+            path.chmod(0o700)
+        root = Path("/movies")
+        marker = root / ".pi-media-v1"
+        if not marker.exists():
+            if any(root.iterdir()):
+                raise SystemExit("Refusing a non-empty media directory. Use a new empty directory.")
+            marker.touch(exist_ok=False)
+        if marker.is_symlink() or not marker.is_file():
+            raise SystemExit("Invalid media directory marker.")
+        for folder in ("/state", "/ipc", root, root/"incoming", root/"incoming/Cue", root/"ready"):
+            prepare(folder)
+        if mode in ("thunder", "both"):
+            prepare("/thunder")
+            prepare("/thunder-state")
+        if mode in ("motrix", "both"):
+            prepare("/motrix")
+            prepare("/operator")
+            os.setgroups([])
+            os.setgid(10001)
+            os.setuid(10001)
+            # Provision the same 32-byte random file format as Motrix Server.
+            # Only a read-only copy of this file is visible to the worker.
+            token = Path("/motrix/operator-token")
+            if not token.exists():
+                with token.open("xb") as out:
+                    out.write(secrets.token_urlsafe(32).encode("ascii"))
+            st = token.lstat()
+            if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or not 0 < st.st_size <= 8192:
+                raise SystemExit("Invalid Motrix operator file.")
+            with tempfile.NamedTemporaryFile(dir="/operator", delete=False) as out:
+                out.write(token.read_bytes())
+            os.replace(out.name, "/operator/motrix")
+
+  worker:
+    <<: *pi
+    profiles: [thunder, motrix, both]
+    depends_on:
+      init-volumes:
+        condition: service_completed_successfully
+      motrix:
+        condition: service_healthy
+        required: false
+    command: ["python", "-m", "nasbridge.worker"]
+    stop_grace_period: 75s
+    environment:
+      PI_MODE: ${PI_MODE:-standalone}
+      THUNDER_URL: http://thunder:2345
+      THUNDER_DIR: /downloads/Movies/Cue
+      MOTRIX_URL: http://motrix:8080
+      MOTRIX_DIR: /downloads/Cue
+      MOTRIX_TOKEN_FILE: /run/pi/operator/motrix
+    volumes:
+      - state:/state
+      - ipc:/ipc
+      - media:/movies
+      - operator:/run/pi/operator:ro
+    tmpfs:
+      - /data:rw,nosuid,nodev,noexec,size=1m,mode=1777
+      - /tmp:rw,nosuid,nodev,noexec,size=32m,mode=1777
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.Client(transport=httpx.HTTPTransport(uds='/ipc/nas.sock')).get('http://worker/healthz').raise_for_status()"]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 20s
+
+  motrix:
+    profiles: [motrix, both]
+    image: ghcr.io/agalwood/motrix-server:2.5.2@sha256:45c4e754375261d3ee0dd41e00a700ea37d36305746b4d9d08f060dc006c795a
+    depends_on:
+      init-volumes:
+        condition: service_completed_successfully
+    init: true
+    user: "10001:10001"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 2m
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=64m,mode=1777
+    ports:
+      - "127.0.0.1:${MOTRIX_PORT:-8080}:8080"
+    environment:
+      MOTRIX_DATA_DIR: /data
+      MOTRIX_TEMP_DIR: /data/tmp
+      MOTRIX_PLUGIN_DIR: /data/plugins
+      MOTRIX_ALLOWED_SAVE_DIRS: "/downloads:/downloads/Cue"
+      MOTRIX_DEFAULT_SAVE_DIR: /downloads/Cue
+      MOTRIX_ARIA2_RPC_LISTEN_ALL: "false"
+      MOTRIX_ALLOW_INSECURE_OPERATOR_HTTP: "false"
+      MOTRIX_REMOTE_EXTENSION_ENABLED: "false"
+    volumes:
+      - motrix-data:/data
+      - type: volume
+        source: media
+        target: /downloads
+        volume:
+          nocopy: true
+          subpath: incoming
+
+  thunder:
+    profiles: [thunder, both]
+    image: cnk3x/xunlei:4.0.0-beta@sha256:b4efbe18bcc3336d7f9a339470720898ab56e72667563a63b8599c60b94e8d33
+    depends_on:
+      init-volumes:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    cap_add: [SYS_ADMIN]
+    security_opt: [no-new-privileges:true]
+    environment:
+      XL_UID: "10001"
+      XL_GID: "10001"
+      XL_PREVENT_UPDATE: "true"
+    ports:
+      - "127.0.0.1:${THUNDER_PORT:-2345}:2345"
+    volumes:
+      - thunder-data:/xunlei/data
+      - thunder-package:/xunlei/var/packages/pan-xunlei-com
+      - thunder-downloads:/xunlei/downloads
+      - type: volume
+        source: media
+        target: /xunlei/downloads/Movies
+        volume:
+          nocopy: true
+          subpath: incoming
+
+volumes:
+  pi-data:
+  ipc:
+  state:
+  media:
+  operator:
+  motrix-data:
+  thunder-data:
+  thunder-package:
+  thunder-downloads:
