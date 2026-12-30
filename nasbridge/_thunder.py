@@ -397,7 +397,7 @@ class Thunder(Downloader):
         if not any(path for path, _ in roots):
             roots = list(map(_fields, await self._folders()))
         candidates = {p for p, i in roots if i and p and self.root.is_relative_to(p)}
-        check(candidates, "Cue 目录不在迅雷已授权的下载目录内")
+        check(candidates, "派的目标目录不在迅雷已授权的下载目录内")
         current = max(candidates, key=lambda p: len(p.parts))
         ids = {i for p, i in roots if p == current}
         check(len(ids) == 1 and "" not in ids, "迅雷下载根目录不唯一")
@@ -412,7 +412,7 @@ class Thunder(Downloader):
                 ):
                     matches.add(identifier)
             check(
-                len(matches) == 1 and "" not in matches, "迅雷无法唯一确认 Cue 下载目录"
+                len(matches) == 1 and "" not in matches, "迅雷无法唯一确认派的下载目录"
             )
             folder_id = matches.pop()
         return folder_id, sorted({str(p) for p, i in roots if p and i})

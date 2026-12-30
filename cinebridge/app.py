@@ -87,22 +87,24 @@ _GATE_BASE_CSS = """
 :root {
   color-scheme: light dark;
   --font: "Source Han Sans SC", "思源黑体", "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif;
-  --bg: #0c0c0e;
-  --card: #16161a;
+  --bg: #181310;
+  --card: #251e1a;
   --border: rgba(255, 255, 255, 0.1);
   --ink: #f5f5f7;
   --sub: rgba(245, 245, 247, 0.68);
   --muted: rgba(245, 245, 247, 0.46);
   --input-bg: rgba(255, 255, 255, 0.06);
   --input-border: rgba(255, 255, 255, 0.14);
-  --blue: #0071e3;
-  --blue-hover: #0077ed;
+  --accent: #ffc675;
+  --focus: #ffc675;
+  --accent-hover: #ffda9f;
   --danger: #ff453a;
   --shadow: 0 24px 64px rgba(0, 0, 0, 0.46);
 }
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: #f5f5f7;
+    --bg: #faf6f0;
+    --focus: #945208;
     --card: #ffffff;
     --border: rgba(0, 0, 0, 0.08);
     --ink: #1d1d1f;
@@ -121,7 +123,7 @@ body {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: var(--bg);
+  background: radial-gradient(ellipse at 50% 0%, rgba(223, 138, 49, .16), transparent 65%), var(--bg);
   color: var(--ink);
   font-family: var(--font);
   -webkit-font-smoothing: antialiased;
@@ -137,15 +139,13 @@ body {
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 16px;
+  gap: 9px;
+  font-size: 20px;
   font-weight: 600;
   color: var(--ink);
   margin-bottom: 20px;
 }
-.brand svg { width: 22px; height: 22px; flex: none; }
-.brand-arc { fill: none; stroke: currentColor; stroke-width: 3.1; stroke-linecap: round; }
-.brand-play { fill: currentColor; }
+.brand img { flex: none; }
 h1 {
   margin: 0 0 12px;
   font-size: 22px;
@@ -190,22 +190,22 @@ input[type="password"] {
   transition: border-color 0.2s ease;
 }
 input[type="password"]:focus {
-  border-color: var(--blue);
+  border-color: var(--focus);
 }
 button {
   height: 44px;
   padding: 0 18px;
   border: 0;
   border-radius: 12px;
-  background: var(--blue);
-  color: #ffffff;
+  background: var(--accent);
+  color: #342114;
   font: inherit;
   font-size: 15px;
   font-weight: 500;
   cursor: pointer;
   transition: background-color 0.2s ease, opacity 0.2s ease;
 }
-button:hover { background: var(--blue-hover); }
+button:hover { background: var(--accent-hover); }
 button:disabled { opacity: 0.55; cursor: not-allowed; }
 .err {
   font-size: 13px;
@@ -220,9 +220,9 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 }
 """
 
-_BRAND_SVG = (
+_BRAND_HTML = (
     '<div class="brand" aria-label="派">'
-    '<img src="/static/icon.svg" alt="" width="32" height="32">'
+    '<img src="/static/icon.svg?v=pi-1.0.1" alt="" width="32" height="32">'
     '<span>派</span></div>'
 )
 
@@ -234,14 +234,14 @@ def _render_external_blocked_html() -> str:
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <title>派 · 外网访问已受保护</title>
-    <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/static/icon.svg?v=pi-1.0.1" type="image/svg+xml" />
     <style>{_GATE_BASE_CSS}</style>
   </head>
   <body>
     <main class="card">
-      {_BRAND_SVG}
+      {_BRAND_HTML}
       <h1>派 · 外网访问已受保护</h1>
-      <p>派 是个人私有影音工具，默认仅在家庭局域网与 Tailscale 内免密使用。如需通过公网或域名远程访问，请先在局域网打开 派，进入 设置 -&gt; 外网访问保护 设置你的个人访问密码。</p>
+      <p>请先在局域网内打开派，进入「设置」中的「外网访问保护」，设置个人访问密码。</p>
       <p class="foot">家庭局域网与 Tailscale 设备直连不受影响，打开即用。</p>
     </main>
   </body>
@@ -255,14 +255,14 @@ def _render_external_login_html() -> str:
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <title>派 · 外网访问验证</title>
-    <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/static/icon.svg?v=pi-1.0.1" type="image/svg+xml" />
     <style>{_GATE_BASE_CSS}</style>
   </head>
   <body>
     <main class="card">
-      {_BRAND_SVG}
+      {_BRAND_HTML}
       <h1>输入个人访问密码</h1>
-      <p>当前正通过外部网络访问你的私有 派 实例，验证密码后将在本设备保持 30 天登录。</p>
+      <p>登录后即可使用派的海报墙、搜片和下载功能。此设备将保持登录 30 天。</p>
       <form id="cue-unlock-form" action="/api/auth/login" method="post">
         <input
           id="cue-password"
@@ -275,7 +275,7 @@ def _render_external_login_html() -> str:
           required
         />
         <p id="cue-auth-error" class="err" role="alert" hidden></p>
-        <button id="cue-unlock-btn" type="submit">解锁进入</button>
+        <button id="cue-unlock-btn" type="submit">登录派</button>
       </form>
     </main>
     <script src="/static/auth.js" defer></script>
@@ -407,7 +407,7 @@ class QrPollBody(Model):
     time: int = 0
     sign: str = ""
     app: str = "alipaymini"
-    root: str = "/Cue影音"
+    root: str = "/派影音"
 
 
 class P115FolderBody(Model):
@@ -533,7 +533,7 @@ def create_app(
             lockfile.close()
 
     app = FastAPI(
-        title="Cue", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
+        title="派 π", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
     )
     app.state.store, app.state.engine = store, engine
     auth_guard_lock = threading.Lock()
@@ -826,7 +826,7 @@ def create_app(
 
     @app.get("/healthz")
     def health():
-        return {"ok": True, "status": "ok", "app": "Cue", "version": __version__, "demo_mode": is_demo}
+        return {"ok": True, "status": "ok", "app": "Pi", "version": __version__, "demo_mode": is_demo}
 
     @app.post("/api/auth/login")
     def auth_login(body: AuthLoginBody, request: Request):
@@ -888,7 +888,7 @@ def create_app(
         if body.kind == "p115":
             if set(cfg) - {"cookie", "root", "account", "uid"}:
                 raise ValueError("不支持的 115 配置字段")
-            cfg["root"] = normalize_cloud_path(cfg.get("root"), default="/Cue影音")
+            cfg["root"] = normalize_cloud_path(cfg.get("root"), default="/派影音")
         else:
             if set(cfg) - {"url", "token", "root", "strip_prefix", "username", "password"}:
                 raise ValueError("不支持的连接配置字段")
@@ -938,10 +938,10 @@ def create_app(
                     adapter.http.close()
 
     @app.get("/api/search")
-    def search(q: str = ""):
+    def search(q: str = "", source_id: str = ""):
         if not 1 <= len(q.strip()) <= 100:
             raise ValueError("请输入 1 至 100 字的关键词")
-        return engine.search(q.strip())
+        return engine.search(q.strip(), source_id) if source_id else engine.search(q.strip())
 
     @app.post("/api/import")
     def import_resource(body: Import):
@@ -1292,6 +1292,7 @@ def create_app(
                 "has_source": has_source,
                 "drive": None,
                 "sources": [],
+                "search_sources": engine.search_sources([]),
                 "connections": [],
                 "douban": None,
                 "watchlist": [],
@@ -1325,6 +1326,7 @@ def create_app(
             "has_source": has_source,
             "drive": drive,
             "sources": sources,
+            "search_sources": engine.search_sources(conns),
             "connections": conns,
             "douban": subs[0] if subs else None,
             "watchlist": wl,
@@ -1478,7 +1480,7 @@ def create_app(
         res = qr_poll(body.uid, body.time, body.sign, body.app)
         if res.get("state") != "confirmed":
             return res
-        root = normalize_cloud_path(body.root, default="/Cue影音")
+        root = normalize_cloud_path(body.root, default="/派影音")
         with engine.lock:
             existing = [c for c in store.connections() if c["kind"] == "p115"]
             cid = existing[0]["id"] if existing else "p115-direct"
@@ -1526,7 +1528,7 @@ def create_app(
             )
             items = [x for x in raw_items if x.get("is_dir")]
             items.sort(key=lambda x: x["name"].casefold())
-            return {"path": norm_path, "current_root": full["config"].get("root", "/Cue影音"), "folders": items}
+            return {"path": norm_path, "current_root": full["config"].get("root", "/派影音"), "folders": items}
         finally:
             adapter.close()
 
@@ -1536,7 +1538,7 @@ def create_app(
         drive = _active_drive()
         if not drive:
             raise ValueError("尚未绑定 115 网盘")
-        root = normalize_cloud_path(body.root, default="/Cue影音")
+        root = normalize_cloud_path(body.root, default="/派影音")
         full = store.connection(drive["id"], private=True)
         if not full or full.get("broken"):
             raise ValueError("115 连接无效，请重新扫码绑定")
@@ -1567,7 +1569,7 @@ def create_app(
             return {"ok": False, "action": "error", "message": msg, "detail": msg}
 
         if "multipart/form-data" not in ctype and _looks_like_binary_media(raw_bytes, ctype):
-            return _err_out("检测到原始截图文件，请在快捷指令中添加“从图像中提取文本”后再发送到 Cue")
+            return _err_out("检测到原始截图文件，请在快捷指令中添加“从图像中提取文本”后再发送到派")
 
         q_val, t_val, auto_enq = "", "", True
         saw_binary_part = False
@@ -1616,7 +1618,7 @@ def create_app(
             return _err_out("请求格式无法识别，请更新快捷指令后重试")
 
         if not q_val and not t_val and saw_binary_part:
-            return _err_out("检测到原始截图文件，请在快捷指令中添加“从图像中提取文本”后再发送到 Cue")
+            return _err_out("检测到原始截图文件，请在快捷指令中添加“从图像中提取文本”后再发送到派")
 
         cands = extract_shortcut_candidates(q_val, t_val)
         if is_demo:
@@ -1701,14 +1703,14 @@ def create_app(
         return FileResponse(
             shortcut_file,
             media_type="application/octet-stream",
-            filename="Cue.shortcut",
+            filename="Pi.shortcut",
         )
 
     @app.get("/api/diagnostics")
     def diagnostics():
         if is_demo:
             return {
-                "app": "Cue",
+                "app": "Pi",
                 "version": __version__,
                 "demo_mode": True,
                 "mode": "magnet",
@@ -1720,7 +1722,7 @@ def create_app(
             }
         conns = store.connections()
         return {
-            "app": "Cue",
+            "app": "Pi",
             "version": __version__,
             "mode": store.get_setting("mode", ""),
             "connections": [

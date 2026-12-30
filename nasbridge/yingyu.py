@@ -464,7 +464,7 @@ def attach(app, allowed=None):
         @router.get("/detail")
         async def detail(request: Request):
             if not allowed(request):
-                raise HTTPException(403, "请从已授权的 Cue 页面操作")
+                raise HTTPException(403, "请从已授权的页面操作")
             try:
                 key = details.query(request.query_params.multi_items())
             except ValueError:

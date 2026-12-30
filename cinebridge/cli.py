@@ -13,7 +13,7 @@ import httpx
 
 
 def parser():
-    p = argparse.ArgumentParser(prog="cinebridge", description="Cue · 搜片、豆瓣追更、115 自动入库")
+    p = argparse.ArgumentParser(prog="cinebridge", description="派 π · 搜片、豆瓣追更与下载管理")
     p.add_argument("--url", default=os.environ.get("CINEBRIDGE_URL", "http://127.0.0.1:8766"))
     p.add_argument(
         "--data", default=os.environ.get("CINEBRIDGE_DATA", str(Path.home() / ".local/share/cinebridge"))
@@ -114,17 +114,17 @@ def main():
             pid_path.write_text(my_pid + "\n", encoding="utf-8")
 
         if args.host in ("0.0.0.0", "::"):
-            print(f"Cue (本机) -> http://127.0.0.1:{args.port}", flush=True)
+            print(f"派 π (本机) -> http://127.0.0.1:{args.port}", flush=True)
             lan_ip = detect_lan_ip()
             if lan_ip:
-                print(f"Cue (局域网) -> http://{lan_ip}:{args.port}", flush=True)
+                print(f"派 π (局域网) -> http://{lan_ip}:{args.port}", flush=True)
             elif is_container_env():
                 print(
-                    f"Cue (容器模式) -> 请在浏览器打开 http://<你的NAS局域网IP>:{args.port}（请勿使用 172.17/18 等容器内部 IP）",
+                    f"派 π (容器模式) -> 请在浏览器打开 http://<你的NAS局域网IP>:{args.port}（请勿使用 172.17/18 等容器内部 IP）",
                     flush=True,
                 )
         else:
-            print(f"Cue -> http://{args.host}:{args.port}", flush=True)
+            print(f"派 π -> http://{args.host}:{args.port}", flush=True)
         print("本地模式，无需登录", flush=True)
         try:
             uvicorn.run(
@@ -290,5 +290,5 @@ def main():
         print("操作失败：当前终端无法交互输入令牌，请改用 --token-file 或 --no-token。", file=sys.stderr)
         raise SystemExit(1) from None
     except (OSError, httpx.HTTPError):
-        print("操作失败：无法连接本地服务，请确认 Cue 已启动并检查参数。可用 --help 查看命令。", file=sys.stderr)
+        print("操作失败：无法连接本地服务，请确认派已启动并检查参数。可用 --help 查看命令。", file=sys.stderr)
         raise SystemExit(1) from None

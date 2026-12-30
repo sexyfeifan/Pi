@@ -205,7 +205,7 @@ class Jobs:
     def _row(self, jid):
         row = self.db.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
         if not row:
-            raise Declined("未找到这条 Cue 任务")
+            raise Declined("未找到派中的这条任务")
         return row
 
     def _view(self, row):
@@ -625,7 +625,7 @@ class Jobs:
 
     async def _delete_plan(self, row):
         if not self._view(row)["can_delete"]:
-            raise Declined("只能删除仍在下载器中、尚未完成的 Cue 任务")
+            raise Declined("只能删除由派创建、仍在下载器中且尚未完成的任务")
         self.storage()
         kind = row["downloader"]
         directory = self._directory(row)

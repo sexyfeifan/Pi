@@ -43,8 +43,7 @@
   }
   const headers = { Accept: "application/json", "X-Cue-Request": "1" };
   const api = (path, body) => request("/api/nas/" + path, body);
-  async function request(url, body) {
-    const ctl = new AbortController();
+  async function request(url, body, ctl = new AbortController()) {
     const timeout = setTimeout(() => ctl.abort(), body ? 110000 : url.startsWith("/api/search?") ? 45000 : 12000);
     try {
       const response = await fetch(url, {
@@ -215,6 +214,7 @@
   // The editor is a sibling of the refreshed list. Polling never replaces its input or selection.
   function leaveEditor() {
     if (!flow) return;
+    flow.searchRequest?.abort();
     if (flow.action === "delete") {
       clearTimeout(flow.timer);
       flow.ticket = null;
@@ -242,7 +242,7 @@
       return;
     }
     const available = current && !deleting(current) && current.status !== "replaced" && current["can_" + flow.action] === true;
-    const missingSource = flow.action === "replace" && (!flow.choice || !["thunder", "motrix"].includes(flow.downloader));
+    const missingSource = flow.action === "replace" && (!flow.choice || !installed.includes(flow.downloader));
     flow.confirm.disabled = !!(flow.busy || stale || !available || missingSource);
     flow.reason.textContent = flow.busy ? "正在提交，请勿重复操作。" : stale ? "请刷新任务状态后再提交。" :
       available ? "" : "原任务状态已变化，当前不能执行此操作。";
@@ -389,8 +389,33 @@
     syncFlow();
     back.focus();
   }
+  // This picker belongs to a single replacement, independent of the search default.
+  function sourcePicker() {
+    const api = window.piSources;
+    if (!api?.options) return null;
+    const select = el("select", "nas-source");
+    select.setAttribute("aria-label", "本次换源的片源接口");
+    select.add(new Option("全部来源", ""));
+    const seen = new Set([""]);
+    for (const option of api.options()) {
+      const id = option?.id;
+      const label = safe(option?.name, "", 80);
+      if (!label || !id || typeof id !== "string" || id.length > 256 || seen.has(id)) continue;
+      select.add(new Option(label, id));
+      seen.add(id);
+    }
+    const current = api.get?.();
+    select.value = seen.has(current) ? current : "";
+    return select;
+  }
   function addSearch(view, name) {
     const form = el("form", "nas-find");
+    const source = sourcePicker();
+    if (source) {
+      const label = el("label", "nas-source-field");
+      label.append(el("span", "", "本次搜索来源"), source);
+      editor.append(label);
+    }
     const query = el("input", "input");
     query.type = "search";
     query.setAttribute("aria-label", "换源搜索片名");
@@ -412,6 +437,7 @@
     let serial = 0;
     function reset() {
       serial++;
+      view.searchRequest?.abort();
       results.replaceChildren();
       view.choice = null;
       search.disabled = !query.value.trim();
@@ -421,32 +447,45 @@
       reset();
       hint.textContent = "点击搜索查找资源。";
     });
+    source?.addEventListener("change", () => {
+      if (view !== flow || view.busy) return;
+      reset();
+      if (query.value.trim()) form.requestSubmit();
+      else hint.textContent = "输入片名后点击搜索。";
+    });
     form.addEventListener("submit", async e => {
       e.preventDefault();
       if (view !== flow || view.busy || search.disabled || !query.value.trim()) return;
       reset();
       const seq = serial;
+      const sourceId = source?.value || "";
+      view.searchRequest = new AbortController();
       search.disabled = true;
       hint.textContent = "正在查找其他资源…";
       try {
-        const data = await request("/api/search?q=" + encodeURIComponent(query.value.trim()));
+        const path = "/api/search?q=" + encodeURIComponent(query.value.trim()) +
+          (sourceId ? "&source_id=" + encodeURIComponent(sourceId) : "");
+        const data = await request(path, null, view.searchRequest);
         if (view !== flow || serial !== seq) return;
         const seen = new Set([view.source]);
         for (const item of data.items || []) {
           const label = safe(item?.name, safe(item?.title));
           if (!label || typeof item?.id !== "string" || !/^[\w:.-]{1,256}$/.test(item.id) || seen.has(item.id)) continue;
+          if (sourceId && item.source_id && item.source_id !== sourceId) continue;
+          const origin = item.source_id || sourceId;
+          const sourceName = origin && safe(window.piSources?.name?.(origin), "", 80);
           seen.add(item.id);
           const row = button("nas-candidate", "", () => {
             if (view !== flow || view.busy || serial !== seq) return;
             view.choice = item.id;
             for (const option of results.children) option.setAttribute("aria-pressed", String(row === option));
-            hint.textContent = "已选择新资源，请核对后确认。";
+            hint.textContent = sourceName ? "已选来源 · " + sourceName + "，请核对后确认。" : "已选择新资源，请核对后确认。";
             syncFlow();
           });
           row.setAttribute("aria-pressed", "false");
           const fields = [item.year, item.resolution, item.size].map(x => Number.isFinite(x) && x > 0 ? x : null);
           const [year, resolution, size] = fields;
-          const info = [year, resolution && resolution + "p", size && amount(size)].filter(Boolean);
+          const info = [sourceName || (source && "来源未标注"), year, resolution && resolution + "p", size && amount(size)].filter(Boolean);
           row.append(el("span", "", label));
           if (info.length) row.append(el("small", "", info.join(" · ")));
           results.append(row);
@@ -457,7 +496,10 @@
       } catch {
         if (view === flow && serial === seq) hint.textContent = "搜索失败，请稍后重试。";
       } finally {
-        if (view === flow && serial === seq) search.disabled = false;
+        if (view === flow && serial === seq) {
+          view.searchRequest = null;
+          search.disabled = false;
+        }
       }
     });
     form.append(query, search);
@@ -588,9 +630,11 @@
         if (installed.join()!==active.join()) {
           installed=active;
           topButton.hidden=!installed.length;
-          downloader=installed.length===1?installed[0]:"auto";
+          downloader = installed.length === 1 ? installed[0] : loadDownloader();
+          if (!installed.length) autoSource = false;
           drawer.querySelectorAll(".nas-tools,.pi-pref,.nas-send,.nas-tv").forEach(n=>n.remove());
           mountRows();
+          mountSettings();
         }
       }
       ready = data.ready;
@@ -619,7 +663,15 @@
   });
 
   // Only an explicit downloader choice overrides the server's safe fallback policy.
-  let downloader = "auto";
+  const engineKey = "pi.downloader.v1";
+  function loadDownloader() {
+    try {
+      const found = localStorage.getItem(engineKey);
+      if (Object.hasOwn(engines, found)) return found;
+    } catch { /* Keep using the current page if storage is blocked. */ }
+    return "auto";
+  }
+  let downloader = loadDownloader();
   let kind = "auto";
   let scope = "";
   function picker(label, options, initial, apply) {
@@ -665,6 +717,39 @@
   let unfiltered = false;
   let autoSource = false;
   let installed = ["thunder", "motrix"];
+  function engineOptions() {
+    if (installed.length === 1) return { [installed[0]]: engineName(installed[0]) };
+    return { auto: "自动 · 迅雷优先", thunder: "仅迅雷", motrix: "仅 Motrix" };
+  }
+  function settingsNote(text, warning = false) {
+    const note = document.querySelector("#pi-download-settings .pi-default-note");
+    if (note) {
+      note.textContent = text;
+      note.classList.toggle("warn", warning);
+    }
+  }
+  function savePreference(key, value) {
+    try {
+      localStorage.setItem(key, value);
+      settingsNote("已保存到本浏览器");
+    } catch {
+      settingsNote("无法保存，仅当前页面生效", true);
+    }
+  }
+  function selectEngine(value) {
+    const options = engineOptions();
+    if (!installed.length || !Object.hasOwn(options, value)) return;
+    downloader = value;
+    savePreference(engineKey, value);
+    const defaults = document.querySelector("#pi-download-settings .pi-default-engine");
+    if (defaults) defaults.value = value;
+    const current = drawer.querySelector(".nas-engine");
+    if (current) {
+      current.querySelector("select").value = value;
+      current.querySelector("span").textContent = options[value];
+    }
+    paintButtons();
+  }
   function sourceInfo(row) {
     const tags = (row.dataset.piTags || row.querySelector(".row-title")?.textContent || "").normalize("NFKC").replace(/_/g, " ");
     const parts = tags + " " + (row.querySelector(".row-sub")?.textContent || "");
@@ -696,16 +781,15 @@
     const help = block.querySelector(".pi-auto-note");
     if (help) help.hidden = !autoSource;
   }
-  function preferences() {
-    const outer = el("div","pi-pref");
-    const panel = el("details");
-    const summary = el("summary");
+  function preferenceFields(inSettings) {
     const panelBody = el("div","pi-pref-body");
-    const note = el("span","pi-match");
-    note.setAttribute("role","status");
-    const showAll = button("text-link pi-all","查看全部",()=>{unfiltered=!unfiltered;filterSources();});
     function persist() {
-      try { localStorage.setItem(prefKey,JSON.stringify(prefs)); } catch { /* current page only */ }
+      savePreference(prefKey, JSON.stringify(prefs));
+      for (const input of document.querySelectorAll(".pi-pref-body .pi-chip input")) {
+        if (input.name === "qualities") input.checked = prefs.qualities.includes(Number(input.value));
+        if (input.name === "languages") input.checked = prefs.languages.includes(input.value);
+        if (input.name === "auto") input.checked = autoSource;
+      }
       unfiltered=false;
       filterSources();
     }
@@ -722,7 +806,8 @@
         if (input.checked) choices.push(value);
         else if (group==="qualities" && choices.length===1) {
           input.checked=true;
-          notify("请至少选择一种清晰度");
+          if (inSettings) settingsNote("请至少选择一种清晰度", true);
+          else notify("请至少选择一种清晰度");
           return;
         } else prefs[group]=choices.filter(v=>v!==value);
         prefs.qualities.sort((a,b)=>b-a);
@@ -737,26 +822,72 @@
       panelBody.append(line);
       return line;
     }
-    const quality=group("清晰度");
+    const quality=group("画质 · 至少选择一项");
     for(const q of [2160,1080,720]) quality.append(toggle("qualities",q===2160?"4K":q+"P",q,prefs.qualities.includes(q)));
     const language=group("语言或字幕 · 多选匹配任一项，不选则不限");
     for(const [code,label] of Object.entries(languageNames)) language.append(toggle("languages",label,code,prefs.languages.includes(code)));
-    if (installed.length) {
+    if (!inSettings && installed.length) {
       const opt=toggle("auto","本次搜索的新任务连续 10 分钟无速度时自动换源",true,autoSource);
       opt.classList.add("pi-auto");
       panelBody.append(opt,el("p","pi-auto-note","仅尝试同一影片、同一下载器和所选画质与语言。未选语言时须与原片源语言标记一致。每次切换先暂停原任务并保留已有文件，最多尝试 3 个备用源，耗尽时提醒。"));
     }
-    panelBody.append(button("text-link","恢复默认值",()=>{
+    panelBody.append(button("text-link", inSettings ? "恢复默认画质和语言" : "恢复默认值",()=>{
       prefs=defaults();autoSource=false;
-      for(const input of panelBody.querySelectorAll("input")) input.checked=input.name==="qualities"&&prefs.qualities.includes(Number(input.value));
       persist();
     }));
-    panel.append(summary,panelBody);
+    return panelBody;
+  }
+  function preferences() {
+    const outer = el("div","pi-pref");
+    const panel = el("details");
+    const note = el("span","pi-match");
+    note.setAttribute("role","status");
+    const showAll = button("text-link pi-all","查看全部",()=>{unfiltered=!unfiltered;filterSources();});
+    panel.append(el("summary"), preferenceFields(false));
     const short=el("div","pi-matches");
     short.append(note,showAll);
     outer.append(panel,short);
     return outer;
   }
+  function mountSettings() {
+    const host = document.getElementById("pi-download-settings");
+    if (!host) return;
+    const section = el("section", "setting-group pi-download-defaults");
+    const heading = el("div", "setting-head");
+    const note = el("span", "pi-default-note", "在本浏览器保存");
+    note.setAttribute("role", "status");
+    heading.append(el("h3", "setting-title", "下载源与下载器"));
+    const source = document.querySelector("#pi-source-settings [data-pi-source-select]");
+    if (source) {
+      heading.append(button("text-link pi-source-jump", "选择搜索来源 ↓", () => {
+        source.scrollIntoView?.({ block: "center" });
+        source.focus({ preventScroll: true });
+      }));
+    }
+    section.append(heading);
+    if (installed.length) {
+      const label = el("label", "pi-engine-field");
+      const select = el("select", "pi-default-engine");
+      select.setAttribute("aria-label", "默认 NAS 下载器");
+      for (const [value, text] of Object.entries(engineOptions())) select.add(new Option(text, value));
+      select.value = downloader;
+      select.addEventListener("change", () => selectEngine(select.value));
+      label.append(el("span", "", "默认下载器"), select);
+      section.append(label, el("p", "help", installed.length === 1 ?
+        "当前仅配置了 " + engineName(installed[0]) + "。" :
+        "自动模式优先使用迅雷。仅在提交前确认迅雷不可用时，才会改用 Motrix。"));
+    } else {
+      section.append(el("p", "help", "未配置 NAS 下载器。可筛选片源、复制磁力或用本机下载器打开。"));
+    }
+    const fields = preferenceFields(true);
+    fields.append(note);
+    section.append(fields);
+    const explanation = "偏好与搜索结果同步，不影响已有任务。";
+    section.append(el("p", "pi-default-help", explanation + (installed.length ?
+      "自动换源需每次在搜索结果的「片源偏好」中勾选，仅对本次新提交的任务生效。" : "")));
+    host.replaceChildren(section);
+  }
+  window.addEventListener("pi-settings-rendered", mountSettings);
   function autoPlan(btn,rid) {
     if (!autoSource || !rid || !drawer.querySelector(".pi-pref")) return null;
     const primary=sourceInfo(btn.closest(".row-item"));
@@ -768,11 +899,12 @@
   }
   function toolbar() {
     const tools = el("div", "nas-tools");
-    const engine = picker("NAS 下载器", installed.length===1?{[installed[0]]:engineName(installed[0])}:{ auto: "自动 · 迅雷优先", thunder: "仅迅雷", motrix: "仅 Motrix" }, downloader, value => { downloader = value; });
-    engine.title = "自动模式仅在提交前确认迅雷不可用时改用 Motrix";
-    const type = picker("本列表资源类型", { auto: "按片名判断", movie: "电影入库", tv: "剧集仅下载" }, kind, value => { kind = value; });
+    const engine = picker("NAS 下载器", engineOptions(), downloader, selectEngine);
+    engine.classList.add("nas-engine");
+    engine.title = installed.length === 1 ? "当前仅配置 " + engineName(installed[0]) : "自动模式仅在提交前确认迅雷不可用时改用 Motrix";
+    const type = picker("本列表资源类型", { auto: "按片名判断", movie: "电影待入库", tv: "剧集仅下载" }, kind, value => { kind = value; });
     type.title = "本列表按片名判断类型，可手动切换";
-    tools.append(engine, type, button("text-link", "NAS 任务", openPanel), el("span", "nas-policy", "电影自动入库，剧集仅下载"));
+    tools.append(engine, type, button("text-link", "NAS 任务", openPanel), el("span", "nas-policy", "电影放入待入库目录，剧集仅下载"));
     return tools;
   }
   function kindFor(title) {
@@ -806,7 +938,7 @@
     else if (item) text = task?.status === "published" ? "已交接" : statusName(task?.status);
     btn.disabled = busy || !keys.length;
     btn.classList.toggle("nas-sent", !!item && !busy);
-    btn.title = item ? "查看 NAS 任务" : engineName(downloader) + " · " + (category === "tv" ? "剧集仅下载" : "电影自动入库");
+    btn.title = item ? "查看 NAS 任务" : engineName(downloader) + " · " + (category === "tv" ? "剧集仅下载" : "电影放入待入库目录");
     if (btn.textContent !== text) btn.textContent = text;
   }
   function paintButtons() {
@@ -858,6 +990,7 @@
     const sources = drawer.querySelectorAll(copySelector);
     const tools = drawer.querySelector(".nas-tools");
     if (!sources.length) {
+      autoSource = false;
       tools?.remove();
       drawer.querySelector(".pi-pref")?.remove();
       return;
@@ -888,6 +1021,7 @@
       [...r.addedNodes].some(n => n.nodeType === 1 && (n.matches(".row-item") || n.querySelector(".row-item"))))) mountRows();
   });
   observer.observe(drawer, { childList: true, subtree: true });
+  mountSettings();
   mountRows();
   refresh();
 })();

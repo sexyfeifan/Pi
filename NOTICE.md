@@ -1,6 +1,6 @@
 # 派 π · 来源和变更
 
-Pi 1.0.0，2026-12-31。由 sexyfeifan 维护的独立衍生项目。
+Pi 1.0.1，2026-12-31。由 sexyfeifan 维护的独立衍生项目。
 
 - 核心服务、原始界面、内置示例素材与相关测试来自 [Mukicheung/Cue v2.1.0](https://github.com/Mukicheung/Cue/tree/f20856dcb2d050d50b041ed569a000adc5fd8cb6)。保留上游仓库的 [Apache License 2.0 全文](LICENSE-Cue)。派修改了应用入口、界面、品牌、版本、测试和容器部署方式。
 - 映屿的数据适配器来自 sexyfeifan 的映屿 0.2.2。对应模块及原许可见 [yingyu_sources](nasbridge/yingyu_sources)。派加入了独立运行、榜单缓存、海报墙和详情查询。

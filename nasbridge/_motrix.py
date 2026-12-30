@@ -479,7 +479,7 @@ class Motrix(Downloader):
         custom = paths.get("allowCustom") is True
         check(
             custom or any(self.root.is_relative_to(root) for root in roots),
-            "Cue 的目标目录未获 Motrix 授权",
+            "派的目标目录未获 Motrix 授权",
         )
         return {
             "kind": self.kind,

@@ -100,14 +100,14 @@
   #nas-panel .dialog-body { padding-inline: 16px; padding-bottom: 16px; }
 }
 @media (max-width: 520px) {
-  .topbar-actions:has(.nas-top) #mode-pill { display:none; }
+  .topbar-actions:has(.nas-top:not([hidden])) #mode-pill { display:none; }
 }
 @media (max-width: 365px) {
   .nas-tools { padding-inline: 12px; gap: 4px; }
   .nas-choice { gap: 6px; padding-inline: 8px; font-size: 12px; }
   .nas-actions .btn-sm { padding-inline: 9px; }
   .nas-tools .text-link, .nas-actions .text-link { font-size: 12px; }
-  .topbar-actions:has(.nas-top) button { padding-inline: 5px; }
+  .topbar-actions:has(.nas-top:not([hidden])) button { padding-inline: 5px; }
 }
 @media (max-height: 470px) {
   .nas-tools { padding-block: 5px; }
@@ -266,7 +266,7 @@
   #nas-panel .nas-delete, #nas-panel .nas-delete-back { min-height: 42px; }
 }
 
-.nas-target {
+.nas-target, .nas-source-field, .pi-engine-field {
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -274,9 +274,12 @@
   margin: 14px 0 0;
   font-size: 13px;
 }
-.nas-target select {
+.nas-target select, .nas-source, .pi-default-engine {
   min-height: 38px;
-  min-width: 124px;
+  min-width: 0;
+  width: min(56%, 235px);
+  text-overflow: ellipsis;
+  cursor: pointer;
   padding: 5px 10px;
   background: rgba(255, 255, 255, .07);
   border: 1px solid var(--panel-border);
@@ -284,7 +287,8 @@
   color: var(--ink);
   color-scheme: dark;
 }
-.nas-target option { color: var(--ink); background: #222225; }
+.nas-target option, .nas-source option, .pi-default-engine option { color: var(--ink); background: #222225; }
+.nas-source-field { margin-top: 8px; }
 .nas-delete-scope { margin-top: 10px; color: var(--ink-soft); font-size: 13px; }
 
 /* Pi · result preferences */
@@ -301,3 +305,31 @@
 .pi-matches { display:flex; align-items:center; gap:12px; margin-top:4px; font-size:12px; }
 .pi-pref [hidden],.nas-top[hidden],.row-item[data-row-rid][hidden] { display:none!important; }
 @media (max-width:650px) { .pi-pref {padding:8px 14px;} .pi-chip {padding:6px 8px;} }
+
+/* Default preferences remain visible before the first search. */
+#pi-download-settings { border-bottom: 1px solid var(--divider); }
+.pi-download-defaults .setting-head { gap: 4px 12px; flex-wrap: wrap; }
+.pi-default-note { color: var(--ink-soft); font-size: 12px; display: inline-block; margin-inline-start: 12px; }
+.pi-default-note.warn { color: #ffcc82; }
+.pi-engine-field { margin: 0; }
+.pi-engine-field span { color: var(--ink); font-weight: 500; }
+.pi-download-defaults .pi-pref-line { min-inline-size: 0; margin: 14px 0 0; }
+.pi-download-defaults .pi-pref-line legend { color: var(--ink); font-size: 13px; }
+.pi-download-defaults .pi-chip { min-height: 33px; padding-inline: 10px; color: var(--ink); }
+.pi-download-defaults .pi-chip:has(input:checked) { color: #ffda98; }
+.pi-download-defaults .pi-chip:focus-within { box-shadow: var(--focus-ring); }
+.pi-download-defaults .text-link { min-height: 32px; padding-left: 0; margin-top: 6px; }
+.pi-download-defaults .pi-source-jump { margin-top: 0; padding-right: 0; }
+.pi-default-help {
+  margin-top: 3px;
+  color: var(--ink-soft);
+  border-radius: 10px;
+  background: rgba(255, 211, 143, .06);
+  padding: 8px 11px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+@media (max-width: 520px) {
+  .pi-download-defaults .pi-chip { min-height: 36px; padding-inline: 8px; }
+  .nas-source, .nas-target select, .pi-default-engine { min-height: 40px; padding-inline: 7px; }
+}

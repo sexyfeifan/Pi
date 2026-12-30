@@ -300,6 +300,8 @@
     suppressClickUntil: 0,
     query: "",
     searchFilledFromCard: false,
+    sourceId: "",
+    sourceNames: new Map([["", "全部来源"]]),
     filterRes: "all",
     searching: false,
     searchResults: null,
@@ -338,6 +340,57 @@
     fallbackPosterCache: new Map(),
     prefetchedPosters: new Set(),
   };
+
+  // The browser preference only applies to interactive searches. Database
+  // connections and scheduled watchlist searches remain server-managed.
+  const sourceKey = "pi.search-source.v1";
+  try { state.sourceId = localStorage.getItem(sourceKey) || ""; } catch { /* session only */ }
+
+  function sourceOptions() {
+    return Array.from(state.sourceNames, ([id, name]) => ({ id, name }));
+  }
+
+  function sourceName(id) {
+    return state.sourceNames.get(id) || "其他来源";
+  }
+
+  window.piSources = Object.freeze({ get: () => state.sourceId, options: sourceOptions, name: sourceName });
+
+  function saveSource(id) {
+    state.sourceId = id;
+    try { localStorage.setItem(sourceKey, id); } catch { /* session only */ }
+  }
+
+  function updateSources(data) {
+    const options = new Map([["", "全部来源"]]);
+    const custom = (data.sources || []).filter(s => s.enabled !== false && s.enabled !== 0);
+    const fallback = !custom.length && data.has_source
+      ? [{ id: "builtin-gateway", name: "云端片源网关" }] : custom;
+    for (const source of Array.isArray(data.search_sources) ? data.search_sources : fallback) {
+      if (!source || typeof source.id !== "string" || !source.id || source.id === "import" ||
+          source.enabled === false || source.enabled === 0) continue;
+      const name = String(source.name || "").trim();
+      options.set(source.id, name || (source.id === "builtin-gateway" ? "云端片源网关" : "自定义片源"));
+    }
+    options.set("import", "本地导入");
+    state.sourceNames = options;
+    if (!options.has(state.sourceId)) {
+      saveSource("");
+      // Never resend a query to other providers after the chosen one disappears.
+      if (state.drawerMode === "search") {
+        cancelActiveSearch();
+        state.searchResults = { items: [], errors: [{ source: "搜索片源", message: "原来源已停用，请重新选择后搜索" }] };
+      }
+    }
+  }
+
+  function sourceSelect(label) {
+    const options = sourceOptions().map(({ id, name }) =>
+      `<option value="${esc(id)}"${id === state.sourceId ? " selected" : ""}>${esc(name)}</option>`
+    ).join("");
+    return `<label class="pi-source-picker"><span>${esc(label)}</span>
+      <select class="select" data-pi-source-select aria-label="${esc(label)}">${options}</select></label>`;
+  }
 
   function defaultDeckIndex(len) {
     if (len <= 0) return 0;
@@ -674,7 +727,7 @@
     g.font = '500 14px "Source Han Sans SC", "PingFang SC", sans-serif';
     g.textAlign = "center";
     g.textBaseline = "middle";
-    g.fillText("CUE CINEMA", 240, 72);
+    g.fillText("派  π", 240, 72);
 
     // 正中央电影级克制片名与年份排版（处于 y=230..390 黄金视觉区，不被底部标题层遮挡）
     const charCount = Array.from(clean).length;
@@ -1315,7 +1368,7 @@
     const wl = (data.watchlist || [])
       .map((w) => `${w.id}:${w.status}:${w.task_id || ""}:${w.best_magnet ? 1 : 0}`)
       .join("|");
-    const srcs = (data.sources || []).map((s) => `${s.id}:${s.enabled}`).join(",");
+    const srcs = JSON.stringify((data.search_sources || data.sources || []).map(s => [s.id, s.name, s.enabled]));
     const remoteFlag = `${Boolean(data.remote_password_enabled)}:${Boolean(data.is_external_request)}:${data.lan_url || ""}`;
     return `${data.mode}|${data.has_source}|${data.setup_done}|${remoteFlag}|${drive}|${douban}|${srcs}|${tasks}|${wl}`;
   }
@@ -1485,7 +1538,7 @@
       } else if (w.status === "ready_magnet" && w.best_magnet) {
         const rTag = formatRes(w.best_resolution);
         statusTone = "ok";
-        statusMeta = rTag ? `已出 ${rTag} 片源` : "已出高清片源";
+        statusMeta = rTag ? `已出 ${rTag} 片源` : "已找到片源";
       } else if (w.status === "waiting" && subEnabled) {
         statusTone = "blue";
         statusMeta = "自动追更中";
@@ -1551,16 +1604,16 @@
           modeDot.classList.add("ok");
           const acct = d.drive?.config?.account || d.drive?.name || "115";
           modeLabel.textContent = "115 自动入库";
-          modePill.title = `${acct} · 保存到 ${d.drive?.config?.root || "/Cue影音"}`;
+          modePill.title = `${acct} · 保存到 ${d.drive?.config?.root || "/派影音"}`;
         } else {
           modeDot.classList.add("warn");
           modeLabel.textContent = "连接 115";
-          modePill.title = "点击扫码连接 115 网盘或切换本地下载";
+          modePill.title = "点击连接 115 网盘或切换到本地与 NAS 下载";
         }
       } else {
         modeDot.classList.add("blue");
-        modeLabel.textContent = "本地下载";
-        modePill.title = "当前为本地下载模式 · 点击可连接 115 网盘";
+        modeLabel.textContent = "本地 / NAS";
+        modePill.title = "打开下载器和搜索片源设置";
       }
     }
 
@@ -1651,8 +1704,8 @@
     }
     if (d.mode === "115") {
       return d.has_115
-        ? "在豆瓣点一下「想看」，自动收 4K / 1080P 高清片存入 115 网盘"
-        : "点海报即刻搜 4K 高清片；连接 115 后可全自动离线入库";
+        ? "在豆瓣标记「想看」，找到匹配片源后自动存入 115 网盘"
+        : "点海报搜索片源，连接 115 后可自动离线入库";
     }
     return "点海报查找片源，按画质和语言筛选。";
   }
@@ -1945,7 +1998,7 @@
 
       const whisperEl = $("#stage-whisper");
       if (whisperEl) {
-        whisperEl.textContent = `点击中心海报搜 4K 片源  ·  ${nearestIdx + 1} / ${len}`;
+        whisperEl.textContent = `点击中心海报搜索片源  ·  ${nearestIdx + 1} / ${len}`;
       }
       if (keyOrIdxChanged) {
         applyAmbientForItem(centerItem, centerEntry?.img, firstInit);
@@ -2114,7 +2167,7 @@
     return `
       <div class="mine-empty-stage">
         <h2 class="mine-empty-title">还没有绑定你的豆瓣想看</h2>
-        <p class="mine-empty-desc">粘贴豆瓣个人主页链接或 ID，以后在手机豆瓣点一下「想看」，自动帮你盯紧 4K 高清片源。</p>
+        <p class="mine-empty-desc">粘贴豆瓣个人主页链接或 ID，以后在手机豆瓣点一下「想看」，派会继续查找片源。</p>
         <div class="mine-empty-actions">
           <button type="button" class="primary btn-sm" data-action="open-settings-douban">绑定豆瓣账号</button>
           <button type="button" class="ghost btn-sm" data-action="switch-deck" data-deck="featured">返回 4K 精选</button>
@@ -2154,7 +2207,7 @@
             <div class="cf-track" id="cf-track"></div>
           </section>
 
-          <button type="button" class="stage-whisper num" id="stage-whisper" data-action="cue-center">点击中心海报搜 4K 片源</button>
+          <button type="button" class="stage-whisper num" id="stage-whisper" data-action="cue-center">点击中心海报搜索片源</button>
         `
         }
       </div>
@@ -2547,7 +2600,7 @@
 
   function renderSearchDrawerHtml(animateRows = false) {
     const res = state.searchResults;
-    const headTitle = `“${esc(state.query)}” 的高清片源`;
+    const headTitle = `“${esc(state.query)}” 的片源`;
     const backBtnHtml = state.returnToSheet
       ? `<button type="button" class="drawer-back-btn" data-action="back-to-sheet">‹ 返回列表</button>`
       : "";
@@ -2558,12 +2611,13 @@
           <div class="drawer-head-left">
             ${backBtnHtml}
             <h2 class="drawer-title" id="drawer-title">${headTitle}</h2>
-            <span class="drawer-sub">正在检索全网 4K / 1080P 片源...</span>
+            <span class="drawer-sub">正在搜索…</span>
           </div>
+          ${sourceSelect("搜索片源")}
           <button type="button" class="icon-close" data-action="close-drawer" aria-label="关闭搜索结果">×</button>
         </div>
         <div class="drawer-body">
-          <div class="empty-row">正在连接云端片源网关查找高清版本，请稍候...</div>
+          <div class="empty-row">正在查找片源，请稍候…</div>
         </div>
       `;
     }
@@ -2633,7 +2687,10 @@
           <li class="row-item" data-row-rid="${esc(it.id)}" data-pi-tags="${esc(it.name || it.title || '')}" data-pi-res="${effectiveResolution(it)}">
             <div class="row-main">
               <div class="row-title">${esc(displayTitle)}</div>
-              <div class="row-sub">${badges.join("")}</div>
+              <div class="pi-source-line">
+                <div class="row-sub">${badges.join("")}</div>
+                ${it.source_id ? `<span class="pi-source-name">${esc(sourceName(it.source_id))}</span>` : ""}
+              </div>
             </div>
             <div class="row-actions">${primaryBtn}${secondaryBtn}</div>
           </li>
@@ -2653,7 +2710,7 @@
       } else if (deduped.length > 0 && state.filterRes !== "all") {
         emptyHtml = `<div class="empty-row"><span>当前画质筛选下没有匹配片源，可切回“全部”查看其他清晰度版本。</span><button type="button" class="ghost btn-sm" data-action="filter-res" data-res="all">切回全部 (${deduped.length})</button></div>`;
       } else {
-        emptyHtml = `<div class="empty-row">未找到相关高清片源，试试更简短的中文片名或英文原名。</div>`;
+        emptyHtml = `<div class="empty-row">当前来源没有匹配结果，可切换来源或试试更短的片名。</div>`;
       }
     }
 
@@ -2665,6 +2722,7 @@
           <span class="drawer-sub num">共 ${filtered.length} 条可用源</span>
         </div>
         <div class="drawer-head-right">
+          ${sourceSelect("搜索片源")}
           <div class="segmented compact" role="tablist" aria-label="画质筛选">
             <button type="button" class="${state.filterRes === "all" ? "active" : ""}" data-action="filter-res" data-res="all">全部</button>
             <button type="button" class="${state.filterRes === "2160" ? "active" : ""}" data-action="filter-res" data-res="2160">4K</button>
@@ -2956,7 +3014,7 @@
     state.qrPolling = true;
     const currentUid = state.qr.uid;
     const rootInput = $("#qr-root-input") || $("#settings-root-input") || $("#setup-root-input");
-    const rootVal = (rootInput && rootInput.value.trim()) || state.data?.drive?.config?.root || "/Cue影音";
+    const rootVal = (rootInput && rootInput.value.trim()) || state.data?.drive?.config?.root || "/派影音";
     try {
       const res = await api("/api/115/qr/poll", {
         method: "POST",
@@ -3156,7 +3214,7 @@
     const prevDoubanDraft = preserveDrafts ? $("#setup-douban-input")?.value : undefined;
     const doubanVal = prevDoubanDraft !== undefined ? prevDoubanDraft : d.douban ? d.douban.user_id : "";
     const drive = d.drive;
-    const rootVal = drive?.config?.root || "/Cue影音";
+    const rootVal = drive?.config?.root || "/派影音";
     const is115 = state.setupMode === "115";
 
     const driveBlock = is115
@@ -3175,7 +3233,7 @@
           <div class="stack">
             <label class="field-label" for="setup-root-input">影片保存到 115 的哪个目录（飞牛影视或 Infuse 直接挂该目录）</label>
             <div class="input-row">
-              <input id="setup-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="/Cue影音" />
+              <input id="setup-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="/派影音" />
               <button type="button" class="ghost btn-sm" data-action="folder-browse" data-scope="setup">选择目录</button>
             </div>
           </div>
@@ -3183,22 +3241,24 @@
           <div id="qr-slot">${state.qrScope === "setup" ? renderQrBlockHtml() : ""}</div>
         `
         : `
-          <div class="step-desc">手机打开 115 App 扫一下码，自动把找到的 4K / 1080P 影片存进网盘目录，飞牛影视或 Infuse 就能直接看。</div>
+          <div class="step-desc">使用 115 App 扫码，匹配的影片会保存到指定网盘目录。</div>
           <div class="input-row">
-            <input id="qr-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="默认保存目录：/Cue影音" aria-label="115 保存目录" />
+            <input id="qr-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="默认保存目录：/派影音" aria-label="115 保存目录" />
             <button type="button" class="primary" data-action="qr-start" data-scope="setup">扫码绑定 115</button>
           </div>
           <div id="qr-slot">${state.qrScope === "setup" ? renderQrBlockHtml() : ""}</div>
         `
       : `
-          <div class="step-desc">不需要 115 也不需要 NAS。搜片和豆瓣追更都会自动整理好高清磁力链，点一下直接复制或唤起本机下载器。</div>
+          <div class="step-desc">可以复制磁力链或用本机下载器打开。已接入 NAS 时，可在迅雷或 Motrix 中下载。</div>
+          <button type="button" class="ghost btn-sm" data-action="setup-download-settings">选择下载器和搜索片源</button>
+          <div class="help">选择会保存在当前浏览器。</div>
         `;
 
     contentEl.innerHTML = `
       <div class="setup-shell">
         <div class="setup-head">
           <h1>今晚看什么？</h1>
-          <p>最多配两步，在豆瓣点一下「想看」就能自动收高清片。</p>
+          <p>选好下载方式，也可以绑定豆瓣「想看」自动查找片源。</p>
         </div>
 
         <section class="step-block">
@@ -3214,10 +3274,10 @@
         <section class="step-block">
           <div class="step-kicker">第 2 步</div>
           <h2 class="step-title">片子找到后放哪里</h2>
-          <p class="step-desc">有 115 网盘走全自动入库；没有网盘就走本地下载模式，界面清爽无多余提示。</p>
+          <p class="step-desc">使用本机或 NAS 下载，或连接 115 网盘自动入库。</p>
           <div class="segmented" role="tablist" aria-label="保存方式">
             <button type="button" role="tab" aria-selected="${is115}" class="${is115 ? "active" : ""}" data-action="setup-mode" data-mode="115">115 网盘全自动</button>
-            <button type="button" role="tab" aria-selected="${!is115}" class="${!is115 ? "active" : ""}" data-action="setup-mode" data-mode="magnet">本地下载</button>
+            <button type="button" role="tab" aria-selected="${!is115}" class="${!is115 ? "active" : ""}" data-action="setup-mode" data-mode="magnet">本地 / NAS 下载</button>
           </div>
           <div class="mode-panel">${driveBlock}</div>
         </section>
@@ -3268,6 +3328,8 @@
     const adv = $(".advanced-drawer", dialogContent);
     return {
       advOpen: Boolean(adv?.open),
+      sourceOpen: Boolean($("#pi-source-config", dialogContent)?.open),
+      importOpen: Boolean($("#pi-source-import", dialogContent)?.open),
       doubanInput: $("#settings-douban-input", dialogContent)?.value,
       doubanEnabled: $("#settings-douban-enabled", dialogContent)?.checked,
       remotePassword: $("#remote-access-password", dialogContent)?.value,
@@ -3285,6 +3347,8 @@
 
   function restoreSettingsFormDrafts(snap) {
     if (!snap || !dialogContent) return;
+    if (snap.sourceOpen) $("#pi-source-config", dialogContent).open = true;
+    if (snap.importOpen) $("#pi-source-import", dialogContent).open = true;
     if (snap.advOpen) {
       const adv = $(".advanced-drawer", dialogContent);
       if (adv) adv.open = true;
@@ -3314,7 +3378,7 @@
     }
   }
 
-  function openSettingsDialog({ openAdvanced = false, focusDouban = false } = {}) {
+  function openSettingsDialog({ openAdvanced = false, focusDouban = false, openSources = false } = {}) {
     if (!state.data) return;
     if (state.dialogClosingTimer) {
       clearTimeout(state.dialogClosingTimer);
@@ -3330,7 +3394,7 @@
     if (!state.data.demo_mode && !state.cachedDiagText) {
       refreshDiagnosticsSnapshot();
     }
-    renderSettingsDialog({ openAdvanced });
+    renderSettingsDialog({ openAdvanced, openSources });
     if (!dialogEl.open) {
       dialogEl.classList.remove("closing");
       dialogEl.showModal();
@@ -3339,6 +3403,7 @@
     }
     promoteToastToTopLayer();
     syncOverlayBackdropState();
+    if (openSources) $("#src-kind", dialogContent)?.focus();
     if (focusDouban) {
       const inp = $("#settings-douban-input");
       if (inp) inp.focus();
@@ -3377,7 +3442,7 @@
 
   const DEMO_CMD_MAC = "", DEMO_CMD_WIN = "", DEMO_CMD_FNOS = "";
 
-  function renderSettingsDialog({ openAdvanced = false, preserveDrafts = false } = {}) {
+  function renderSettingsDialog({ openAdvanced = false, preserveDrafts = false, openSources = false } = {}) {
     const d = state.data;
     if (!d) return;
     const draftSnap = preserveDrafts ? snapshotSettingsFormDrafts() : null;
@@ -3394,7 +3459,7 @@
     const sub = d.douban;
     const drive = d.drive;
     const is115 = state.settingsMode === "115";
-    const rootVal = drive?.config?.root || "/Cue影音";
+    const rootVal = drive?.config?.root || "/派影音";
     const sources = (d.connections || []).filter((c) => c.kind !== "p115" && c.kind !== "cd2");
     const cd2s = (d.connections || []).filter((c) => c.kind === "cd2");
     const baselineCount = (d.watchlist || []).filter(
@@ -3418,7 +3483,7 @@
             <div class="stack">
               <label class="field-label" for="settings-root-input">保存目录（选目录点“选这里”会自动保存）</label>
               <div class="input-row">
-                <input id="settings-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="/Cue影音" />
+                <input id="settings-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="/派影音" />
                 <button type="button" class="ghost btn-sm" data-action="folder-browse" data-scope="settings">浏览目录</button>
                 <button type="button" class="primary btn-sm" data-action="save-folder">保存目录</button>
               </div>
@@ -3431,7 +3496,7 @@
           <div class="mode-panel">
             <p class="step-desc">扫码直连 115 网盘，搜片和豆瓣想看自动离线入库，不需要装 CloudDrive2。</p>
             <div class="input-row">
-              <input id="qr-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="/Cue影音" aria-label="115 保存目录" />
+              <input id="qr-root-input" class="input" type="text" value="${esc(rootVal)}" placeholder="/派影音" aria-label="115 保存目录" />
               <button type="button" class="primary btn-sm" data-action="qr-start" data-scope="settings">扫码绑定 115</button>
             </div>
             <div id="qr-slot">${state.qrScope === "settings" ? renderQrBlockHtml() : ""}</div>
@@ -3455,7 +3520,7 @@
           <li class="row-item">
             <div class="row-main">
               <div class="row-title">${esc(s.name)}</div>
-              <div class="row-sub"><span>${esc(s.kind.toUpperCase())}</span><span>·</span><span>${esc(s.config?.url || "")}</span></div>
+              <div class="row-sub"><span>${esc(s.kind.toUpperCase())}</span><span>·</span><span>${esc(String(s.config?.url || "").split("?")[0])}</span></div>
             </div>
             <div class="row-actions">
               <button type="button" class="text-link" data-action="test-conn" data-cid="${esc(s.id)}">测试</button>
@@ -3464,7 +3529,7 @@
           </li>`
           )
           .join("")
-      : `<div class="help">${d.has_source ? "当前已内置公开云端片源网关（开箱即用）；你也可以在下方添加私有片源接口。" : "还没有配置片源接口。"}</div>`;
+      : `<div class="help">${d.has_source ? "当前使用默认网关。下方可添加自己的搜索接口。" : "还没有配置片源接口。"}</div>`;
 
     const cd2ListHtml = cd2s
       .map(
@@ -3500,9 +3565,48 @@
         <button type="button" class="icon-close" data-action="close-dialog" aria-label="关闭">×</button>
       </div>
       <div class="dialog-body">
+        <div id="pi-download-settings"></div>
+        <section class="setting-group" id="pi-source-settings">
+          <div class="setting-head">
+            <h3 class="setting-title">搜索片源</h3>
+          </div>
+          ${sourceSelect("默认来源")}
+          <p class="help">本浏览器会记住你的选择。搜索结果中也可随时切换。选择「本地导入」只查询手动保存的资源。</p>
+          <details class="pi-source-config" id="pi-source-config" ${openSources ? "open" : ""}>
+            <summary>新增或管理片源接口</summary>
+            <ul class="row-list">${sourceListHtml}</ul>
+            <form id="add-source-form" class="stack">
+                <label class="field-label" for="src-kind">新增自定义片源</label>
+                <select id="src-kind" class="select">
+                  <option value="gateway">云端搜索网关（推荐）</option>
+                  <option value="alist">AList / OpenList</option>
+                  <option value="json">JSON 订阅清单</option>
+                </select>
+                <input id="src-name" class="input" type="text" placeholder="名称，例如 我的片源" />
+                <input id="src-url" class="input" type="url" placeholder="https://..." required />
+                <input id="src-token" class="input" type="password" placeholder="访问令牌（可选）" />
+                <div class="btn-row">
+                  <button type="submit" class="primary btn-sm">保存片源</button>
+                  <label class="ghost btn-sm" for="import-client-json">导入 client.json</label>
+                  <input id="import-client-json" type="file" accept=".json,application/json" hidden />
+                </div>
+              </form>
+          </details>
+          <details class="pi-source-config" id="pi-source-import">
+            <summary>手动导入磁力链</summary>
+            <form id="manual-import-form" class="stack">
+                <input id="imp-title" class="input" type="text" placeholder="片名，例如 沙丘 2 2024" required />
+                <input id="imp-magnet" class="input" type="text" placeholder="magnet:?xt=urn:btih:..." required />
+                <div class="btn-row">
+                  <button type="submit" class="ghost btn-sm">${d.mode === "115" && d.has_115 ? "存到 115" : "保存到本地列表"}</button>
+                </div>
+              </form>
+          </details>
+        </section>
+
         <section class="setting-group">
           <div class="setting-head">
-            <h3 class="setting-title">1. 豆瓣监测${sub ? `（${esc(doubanDisplayName(sub))}）` : ""}</h3>
+            <h3 class="setting-title">豆瓣监测${sub ? `（${esc(doubanDisplayName(sub))}）` : ""}</h3>
             ${sub ? `<button type="button" class="text-link danger" data-action="unbind-douban">取消绑定</button>` : ""}
           </div>
           <form id="settings-douban-form" class="stack">
@@ -3528,11 +3632,11 @@
 
         <section class="setting-group">
           <div class="setting-head">
-            <h3 class="setting-title">2. 影片去向</h3>
+            <h3 class="setting-title">影片去向</h3>
           </div>
           <div class="segmented" role="tablist" aria-label="影片去向">
             <button type="button" role="tab" aria-selected="${is115}" class="${is115 ? "active" : ""}" data-action="settings-mode" data-mode="115">115 网盘全自动</button>
-            <button type="button" role="tab" aria-selected="${!is115}" class="${!is115 ? "active" : ""}" data-action="settings-mode" data-mode="magnet">本地下载</button>
+            <button type="button" role="tab" aria-selected="${!is115}" class="${!is115 ? "active" : ""}" data-action="settings-mode" data-mode="magnet">本地 / NAS 下载</button>
           </div>
           ${modeSection}
         </section>
@@ -3552,12 +3656,12 @@
                 return `
         <section class="setting-group">
           <div class="setting-head">
-            <h3 class="setting-title">3. iPhone 侧键识屏入库（Action Button / 轻点背面）</h3>
+            <h3 class="setting-title">iPhone 侧键识屏入库（Action Button / 轻点背面）</h3>
           </div>
           <p class="step-desc" style="margin-top:0;">在同一个 Wi-Fi 下安装快捷指令并粘贴下方接口地址（<strong>切勿填 <code>127.0.0.1</code> 或 <code>localhost</code></strong>）；刷到电影画面按一下侧键即可自动识屏入库。</p>
           ${lanRowHtml}
           <div class="btn-row">
-            <a class="secondary btn-sm" href="/api/cue/shortcut.shortcut" download="Cue.shortcut" style="text-decoration:none;">下载 iPhone 识屏快捷指令</a>
+            <a class="secondary btn-sm" href="/api/cue/shortcut.shortcut" download="Pi.shortcut" style="text-decoration:none;">下载 iPhone 识屏快捷指令</a>
           </div>
         </section>
         `;
@@ -3567,15 +3671,15 @@
 
         <section class="setting-group">
           <div class="setting-head">
-            <h3 class="setting-title">${d.shortcut_available ? "4" : "3"}. 外网访问保护</h3>
+            <h3 class="setting-title">外网访问保护</h3>
             <span class="badge ${d.remote_password_enabled ? "blue" : ""}">${
               d.remote_password_enabled ? "局域网免密 · 外网凭密码访问" : "局域网免密 · 外网已自动拦截"
             }</span>
           </div>
           <p class="step-desc" style="margin-top:0;">${
             d.remote_password_enabled
-              ? "家庭局域网与 Tailscale 设备始终免密直开；公网或外部域名访问须验证密码（外网调用快捷指令可在接口地址后附加 ?key=你的密码）。"
-              : "家庭局域网与 Tailscale 设备始终免密直开；公网访问默认自动拦截，设置个人访问密码后方可从外部网络远程访问。"
+              ? "外网访问需要配置受信任的 HTTPS 入口并使用密码登录。"
+              : "外网访问默认关闭。启用前请先配置受信任的 HTTPS 入口和访问密码。"
           }</p>
           <form id="remote-access-form" class="stack">
             <div class="input-row">
@@ -3614,38 +3718,6 @@
           <summary>高级设置与 AI 排障</summary>
           <div class="advanced-body">
             <div class="sub-block">
-              <h4>片源接口</h4>
-              <ul class="row-list">${sourceListHtml}</ul>
-              <form id="add-source-form" class="stack">
-                <label class="field-label" for="src-kind">新增自定义片源</label>
-                <select id="src-kind" class="select">
-                  <option value="gateway">云端搜索网关（推荐）</option>
-                  <option value="alist">AList / OpenList</option>
-                  <option value="json">JSON 订阅清单</option>
-                </select>
-                <input id="src-name" class="input" type="text" placeholder="名称，例如 我的片源" />
-                <input id="src-url" class="input" type="url" placeholder="https://..." required />
-                <input id="src-token" class="input" type="password" placeholder="访问令牌（可选）" />
-                <div class="btn-row">
-                  <button type="submit" class="primary btn-sm">保存片源</button>
-                  <label class="ghost btn-sm" for="import-client-json">导入 client.json</label>
-                  <input id="import-client-json" type="file" accept=".json,application/json" hidden />
-                </div>
-              </form>
-            </div>
-
-            <div class="sub-block">
-              <h4>手动提交磁力链</h4>
-              <form id="manual-import-form" class="stack">
-                <input id="imp-title" class="input" type="text" placeholder="片名，例如 沙丘 2 2024" required />
-                <input id="imp-magnet" class="input" type="text" placeholder="magnet:?xt=urn:btih:..." required />
-                <div class="btn-row">
-                  <button type="submit" class="ghost btn-sm">${d.mode === "115" && d.has_115 ? "存到 115" : "保存到本地列表"}</button>
-                </div>
-              </form>
-            </div>
-
-            <div class="sub-block">
               <h4>旧版 CloudDrive2（CD2）兼容</h4>
               ${cd2ListHtml ? `<ul class="row-list">${cd2ListHtml}</ul>` : `<p class="help">普通用户直接用上方 115 扫码即可，无需配置 CD2。</p>`}
               <form id="add-cd2-form" class="stack">
@@ -3674,6 +3746,7 @@
     if (draftSnap) {
       restoreSettingsFormDrafts(draftSnap);
     }
+    window.dispatchEvent(new Event("pi-settings-rendered"));
   }
 
   /* ---------- 核心业务流程 ---------- */
@@ -3719,6 +3792,7 @@
     const fp = computeFingerprint(data);
     const changed = fp !== state.lastFingerprint;
     state.data = data;
+    updateSources(data);
     state.lastFingerprint = fp;
     if (changed) {
       state.cachedDiagText = "";
@@ -3742,25 +3816,24 @@
     }
   }
 
-  async function runSearch(query) {
+  async function runSearch(query, { keepResolution = false } = {}) {
     const q = (query || "").trim();
     if (!q) return;
     if (searchInput && document.activeElement === searchInput) {
       searchInput.blur();
     }
-    if (state.searchAbort) {
-      state.searchAbort.abort();
-    }
+    cancelActiveSearch();
     const controller = new AbortController();
     state.searchAbort = controller;
     const seq = ++state.searchSeq;
     state.query = q;
     state.searching = true;
-    state.filterRes = "all";
+    if (!keepResolution) state.filterRes = "all";
     openSearchDrawer(false);
 
     try {
-      const res = await api(`/api/search?q=${encodeURIComponent(q)}`, { signal: controller.signal });
+      const source = state.sourceId ? `&source_id=${encodeURIComponent(state.sourceId)}` : "";
+      const res = await api(`/api/search?q=${encodeURIComponent(q)}${source}`, { signal: controller.signal });
       if (seq !== state.searchSeq) return;
       state.searchAbort = null;
       state.searching = false;
@@ -3954,7 +4027,7 @@
     }
     if (state.setupMode === "115") {
       if (!state.data?.has_115) {
-        showToast("请先点上方“扫码绑定 115”，或切到“本地下载”模式");
+        showToast("请先点上方“扫码绑定 115”，或选择“本地 / NAS 下载”");
         if (finishBtn) finishBtn.textContent = origText;
         return;
       }
@@ -4119,6 +4192,8 @@
             btn.textContent = origText;
           }
         }
+      } else if (action === "setup-download-settings") {
+        openSettingsDialog();
       } else if (action === "setup-mode") {
         stopQrPoll();
         state.qr = null;
@@ -4166,7 +4241,7 @@
         await openFolderBrowser(state.folderBrowser?.scope || "settings", btn.dataset.path || "/");
       } else if (action === "folder-pick") {
         if (btn.disabled) return;
-        const picked = btn.dataset.path || "/Cue影音";
+        const picked = btn.dataset.path || "/派影音";
         const scope = state.folderBrowser?.scope || "settings";
         btn.disabled = true;
         try {
@@ -4265,7 +4340,7 @@
         const hadDrawer = Boolean(state.drawerMode);
         if (hadDrawer && state.overlayDepth > 1) popOverlayHistoryTo(1);
         closeDrawer({ keepHistory: hadDrawer });
-        openSettingsDialog({ openAdvanced: true });
+        openSettingsDialog({ openSources: true });
       } else if (action === "open-115-bind") {
         const hadDrawer = Boolean(state.drawerMode);
         if (hadDrawer && state.overlayDepth > 1) popOverlayHistoryTo(1);
@@ -4587,7 +4662,7 @@
           await api(`/api/connections/${encodeURIComponent(btn.dataset.cid)}`, { method: "DELETE" });
           await loadState({ silent: true });
           refreshLiveSurfaces();
-          if (dialogEl.open && !state.dialogClosing) renderSettingsDialog({ openAdvanced: true, preserveDrafts: true });
+          if (dialogEl.open && !state.dialogClosing) renderSettingsDialog({ preserveDrafts: true });
           showToast("已删除连接");
         } finally {
           if (btn.isConnected) btn.disabled = false;
@@ -4752,7 +4827,7 @@
         await api("/api/connections", { method: "POST", body: { name, kind, config, enabled: true } });
         await loadState({ silent: true });
         refreshLiveSurfaces();
-        renderSettingsDialog({ openAdvanced: true });
+        renderSettingsDialog({ openSources: true });
         showToast("片源已保存");
       } catch (err) {
         showToast(sanitizeUserErrorMessage(err, "片源保存失败"));
@@ -4810,6 +4885,16 @@
   });
 
   document.addEventListener("change", async (e) => {
+    if (e.target.matches("[data-pi-source-select]")) {
+      const id = e.target.value;
+      if (!state.sourceNames.has(id) || id === state.sourceId) return;
+      saveSource(id);
+      for (const peer of document.querySelectorAll("[data-pi-source-select]")) peer.value = id;
+      if (state.drawerMode === "search" && state.query) {
+        await runSearch(state.query, { keepResolution: true });
+      }
+      return;
+    }
     if (e.target.id === "qr-channel-select") {
       const nextChannel = e.target.value || "alipaymini";
       await startQrLogin(state.qrScope || "settings", nextChannel);
@@ -4831,7 +4916,7 @@
         });
         await loadState({ silent: true });
         refreshLiveSurfaces();
-        renderSettingsDialog({ openAdvanced: true });
+        renderSettingsDialog({ openSources: true });
         showToast("已导入片源配置");
       } catch (err) {
         showToast(sanitizeUserErrorMessage(err, "配置文件格式不正确"));

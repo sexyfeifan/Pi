@@ -86,8 +86,8 @@ def test_cli_serve_prints_container_guidance_when_bridge_ip_filtered(tmp_path, m
     )
     cli_mod.main()
     out = capsys.readouterr().out
-    assert "Cue (本机) -> http://127.0.0.1:8766" in out
-    assert "Cue (容器模式) -> 请在浏览器打开 http://<你的NAS局域网IP>:8766（请勿使用 172.17/18 等容器内部 IP）" in out
+    assert "派 π (本机) -> http://127.0.0.1:8766" in out
+    assert "派 π (容器模式) -> 请在浏览器打开 http://<你的NAS局域网IP>:8766（请勿使用 172.17/18 等容器内部 IP）" in out
 
 
 def test_compute_lan_url_extracts_real_lan_host_and_filters_container_ip(tmp_path, monkeypatch):
@@ -220,7 +220,9 @@ def test_lan_and_tailscale_pass_without_password_while_external_is_blocked_403(t
     r_html_v4 = ext_direct_v4.get("/", headers={"Host": "203.0.113.45:8766"})
     assert r_html_v4.status_code == 403
     assert "派 · 外网访问已受保护" in r_html_v4.text
-    assert "进入 设置 -&gt; 外网访问保护 设置你的个人访问密码" in r_html_v4.text
+    assert "Cue" not in r_html_v4.text
+    assert '<span>派</span>' in r_html_v4.text
+    assert "进入「设置」中的「外网访问保护」，设置个人访问密码" in r_html_v4.text
 
     r_html_v6 = ext_direct_v6.get("/")
     assert r_html_v6.status_code == 403
@@ -325,8 +327,14 @@ def test_lan_password_setup_external_401_unlock_cookie_rotation_and_shortcut_key
     r_login_page = ext_client.get("/", headers={"Host": "cue.home-nas.com"})
     assert r_login_page.status_code == 401
     assert "www-authenticate" not in {k.lower() for k in r_login_page.headers}
-    assert "解锁进入" in r_login_page.text
+    assert "登录派" in r_login_page.text
     assert "/static/auth.js" in r_login_page.text
+    assert "<title>派 · 外网访问验证</title>" in r_login_page.text
+    assert '<span>派</span>' in r_login_page.text
+    assert "Cue" not in r_login_page.text and "brand-arc" not in r_login_page.text
+    assert '/static/icon.svg?v=pi-' in r_login_page.text
+    icon = ext_client.get("/static/icon.svg", headers={"Host": "cue.home-nas.com"})
+    assert icon.status_code == 200 and "pi-amber" in icon.text
     assert ext_client.get("/static/auth.js", headers={"Host": "cue.home-nas.com"}).status_code == 200
 
     # External /api/* without cookie -> 401 JSON

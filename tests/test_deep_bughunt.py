@@ -49,7 +49,7 @@ def test_healthz_signature_and_lan_url_contract(tmp_path, monkeypatch):
     local_client = TestClient(local_app)
     hz = local_client.get("/healthz").json()
     assert hz["ok"] is True
-    assert hz["app"] == "Cue"
+    assert hz["app"] == "Pi"
     assert hz["version"] == __version__
 
     st = local_client.get("/api/cue/state", headers={"Host": "127.0.0.1:8766"}).json()

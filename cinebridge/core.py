@@ -233,7 +233,7 @@ def is_safe_user_error(exc: BaseException) -> bool:
     )
 
 
-def normalize_cloud_path(raw: str, default: str = "/Cue影音") -> str:
+def normalize_cloud_path(raw: str, default: str = "/派影音") -> str:
     val = str(raw if raw is not None else "").strip()
     if not val:
         val = default
@@ -376,7 +376,7 @@ def acquire_instance_lock(lock_path):
         return fh
     except OSError:
         fh.close()
-        raise RuntimeError("该数据目录已有 Cue 实例在运行，只支持单进程部署") from None
+        raise RuntimeError("该数据目录已有派的实例在运行，只支持单进程部署") from None
 
 
 def safe_folder(title):
@@ -641,7 +641,7 @@ class Store:
             if kind == "p115":
                 if not config.get("cookie"):
                     raise ValueError("请先用 115 App 扫码登录")
-                config["root"] = normalize_cloud_path(config.get("root"), default="/Cue影音")
+                config["root"] = normalize_cloud_path(config.get("root"), default="/派影音")
             else:
                 url = urlsplit(config.get("url", ""))
                 if (

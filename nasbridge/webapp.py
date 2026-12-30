@@ -99,7 +99,7 @@ def unique_fields(pairs):
 
 async def command(request, fields, *, required=()):
     if not allowed(request):
-        raise HTTPException(403, "请从已授权的 Cue 页面操作")
+        raise HTTPException(403, "请从已授权的页面操作")
     if not request.app.state.nas_engines:
         raise HTTPException(409, "独立模式未启用 NAS 下载")
     if (
@@ -203,7 +203,7 @@ def attach(app):
             request.method not in ("GET", "HEAD", "OPTIONS")
             and h.get("origin") != EDGE_ORIGIN
         ):
-            return JSONResponse({"detail": "请从 Cue 本站操作"}, status_code=403)
+            return JSONResponse({"detail": "请从本站操作"}, status_code=403)
         # Keep token-bearing shortcuts and API exceptions internal. Only the
         # login form and its static resources are available before sign-in.
         path = request.url.path
@@ -219,7 +219,7 @@ def attach(app):
             )
         ):
             return JSONResponse(
-                {"detail": "请先登录 Cue", "auth_required": True},
+                {"detail": "请先登录派", "auth_required": True},
                 status_code=401,
                 headers={"Cache-Control": "private, no-store"},
             )
@@ -237,7 +237,7 @@ def attach(app):
     @app.get("/api/nas/tasks")
     async def tasks(request: Request):
         if not allowed(request):
-            raise HTTPException(403, "请从已授权的 Cue 页面操作")
+            raise HTTPException(403, "请从已授权的页面操作")
         if not engines:
             return JSONResponse(
                 {"engines": [], "ready": {}, "tasks": []}, headers={"Cache-Control": "no-store"}

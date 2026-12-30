@@ -874,7 +874,7 @@
     const profile = node("details", "yy-profile-info");
     profile.open = profileBox.querySelector(".yy-profile-info")?.open === true;
     profile.append(node("summary", "", p.imported ? "已导入 " + p.imported + " 条" : "推荐依据"));
-    profile.append(node("p", "", "已看过的影片会从推荐中排除。派根据你给的 1 至 5 星，比较不同题材、地区和年代的评分，再穿插一些不同风格的作品。评分仅在本机的派 使用。契合度是口味预测，满分 100。海报星标是豆瓣评分，满分 10 分。"));
+    profile.append(node("p", "", "已看过的影片会从推荐中排除。派根据你给的 1 至 5 星，比较不同题材、地区和年代的评分，再穿插一些不同风格的作品。派仅在本机使用你的评分。契合度是口味预测，满分 100。海报星标是豆瓣评分，满分 10 分。"));
     if (p.updated) {
       const date = new Date(p.updated * 1000);
       if (Number.isFinite(date.getTime())) profile.append(node("p", "num", "已看更新于 " + date.toLocaleString("zh-CN", { hour12: false })));
@@ -1033,7 +1033,7 @@
       file.value = "";
       file.click();
     });
-    const guide = node("p", "", "支持 UTF-8 的 CSV 或 JSON，最多 10,000 条。需要片名，豆瓣 ID、年份和我的评分（1–5 星）可选。只将这四项保存到当前 Cue。");
+    const guide = node("p", "", "支持 UTF-8 的 CSV 或 JSON，最多 10,000 条。需要片名，豆瓣 ID、年份和我的评分（1–5 星）可选。派只在本机保存这四项。");
     const controls = node("div", "yy-import-controls");
     controls.append(file, choose);
     function confirm(label, warning, payload) {
@@ -1070,7 +1070,7 @@
         const rows = parseRecords(await selected.text());
         if (!file.isConnected || file.files?.[0] !== selected) return;
         const rated = rows.filter(r => r.rating != null).length;
-        confirm("确认导入", "识别到 " + rows.length + " 条已看，其中 " + rated + " 条有个人评分。确认后保存至本机的派。", rows);
+        confirm("确认导入", "识别到 " + rows.length + " 条已看，其中 " + rated + " 条有个人评分。确认后将保存到本机。", rows);
       } catch (err) {
         if (!file.isConnected) return;
         info.open = true;

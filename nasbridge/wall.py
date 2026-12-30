@@ -344,7 +344,7 @@ class Wall:
 def mount(router, wall, allowed):
     def authorize(request):
         if not allowed(request):
-            raise HTTPException(403, "请从已授权的 Cue 页面操作")
+            raise HTTPException(403, "请从已授权的页面操作")
         return request.app.state.store
 
     @router.get("/wall")

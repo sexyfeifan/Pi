@@ -19,6 +19,7 @@ async function searchFixture(t, width, opts = {}) {
   const w = dom.window;
   t.after(() => { w.close(); assert.deepEqual(errors, []); });
   if (opts.stored !== undefined) w.localStorage.setItem("pi.sources.v1", opts.stored);
+  if (opts.engine !== undefined) w.localStorage.setItem("pi.downloader.v1", opts.engine);
   const doc = w.document;
   const $ = sel => doc.querySelector(sel);
   const all = sel => [...doc.querySelectorAll(sel)];
@@ -49,6 +50,7 @@ async function searchFixture(t, width, opts = {}) {
       tasks: [], connections: [], watchlist: [{ id: "w", title: "想看", status: "ready_magnet", best_magnet: fake("1") }]
     });
     if (url.startsWith("/api/search?")) return response({ items });
+    if (url === "/api/diagnostics") return response({});
     if (url === "/api/nas/tasks") return response({ tasks: structuredClone(tasks), ready, engines: opts.engines });
     if (url === "/api/nas/download") {
       requests.push({ url, init });
@@ -65,7 +67,7 @@ async function searchFixture(t, width, opts = {}) {
     trigger($("#search-form"), "submit");
     await tick();
   }
-  await search("无网络的本地演示");
+  if (!opts.noSearch) await search("无网络的本地演示");
   const action = (num, sel = ".nas-send") => $('[data-row-rid="r' + num + '"] ' + sel);
   const visible = () => all(".row-item[data-row-rid]").filter(row => !row.hidden).map(row => row.dataset.rowRid).sort();
   const check = value => $('.pi-pref input[value="' + value + '"]');
@@ -151,6 +153,98 @@ const variants = () => [
   source(0, 2160, "简中 国语"), source(1, 1080, "繁中"), source(2, 2160, "日语"),
   source(3, 720, "粤语"), source(4, null, "英语"), source(5, 1080, "ENG")
 ];
+
+function renderDownloadSettings(w) {
+  let host = w.document.getElementById("pi-download-settings");
+  if (!host) {
+    host = w.document.createElement("div");
+    host.id = "pi-download-settings";
+    w.document.getElementById("dialog-content").append(host);
+  }
+  w.dispatchEvent(new w.Event("pi-settings-rendered"));
+}
+
+test("Main Settings renders the download section first with a shortcut to the search source", async t => {
+  const { w, $, change, requests } = await searchFixture(t, 320, {noSearch:true});
+  $("#open-settings").click();
+  await tick();
+  assert.ok($("#dialog").open);
+  const select = $("#pi-source-settings [data-pi-source-select]");
+  assert.ok(select);
+  assert.equal($("#dialog .dialog-body").firstElementChild.id, "pi-download-settings");
+  assert.ok($(".pi-default-engine"));
+  $(".pi-source-jump").click();
+  assert.equal(w.document.activeElement, select);
+  change(select, "import");
+  change($(".pi-default-engine"), "motrix");
+  assert.equal(w.piSources.get(), "import");
+  assert.equal(w.localStorage.getItem("pi.downloader.v1"), "motrix");
+  assert.equal(requests.length, 0);
+});
+
+test("Persistent download settings are available before searching and synchronize with the results", async t => {
+  const { w, $, all, visible, check, search, change, requests, action, respond } =
+    await searchFixture(t, 390, { items: variants(), noSearch: true, engine: "motrix" });
+  renderDownloadSettings(w);
+  renderDownloadSettings(w);
+  const local = value => $('#pi-download-settings input[value="' + value + '"]');
+  assert.equal(all(".pi-download-defaults").length, 1);
+  assert.match($(".pi-download-defaults").textContent, /下载源与下载器/);
+  assert.match($(".pi-default-help").textContent, /不影响已有任务.*每次/);
+  assert.equal($("#pi-download-settings .pi-auto"), null);
+  assert.deepEqual(all(".pi-default-engine option").map(o => o.value), ["auto","thunder","motrix"]);
+  assert.equal($(".pi-default-engine").value, "motrix");
+  change($(".pi-default-engine"), "thunder");
+  local("zh-Hant").click();
+  local("2160").click();
+  local("1080").click();
+  assert.equal(local("1080").checked, true);
+  assert.match($(".pi-default-note").textContent, /至少/);
+  assert.equal(w.localStorage.getItem("pi.downloader.v1"), "thunder");
+  await search("示例影片");
+  assert.deepEqual(visible(), ["r1"]);
+  assert.equal($(".nas-engine select").value, "thunder");
+  assert.ok(check("zh-Hant").checked);
+  check("zh-Hant").click();
+  assert.equal(local("zh-Hant").checked, false);
+  change($(".nas-engine select"), "auto");
+  assert.equal($(".pi-default-engine").value, "auto");
+  local("2160").click();
+  local("ja").click();
+  change($(".pi-default-engine"), "motrix");
+  assert.equal($(".nas-engine select").value, "motrix");
+  assert.match($(".nas-engine span").textContent, /Motrix/);
+  assert.match(action(2).title, /Motrix/);
+  assert.deepEqual(visible(), ["r2"]);
+  assert.equal(requests.length, 0);
+  renderDownloadSettings(w);
+  assert.equal($(".pi-default-engine").value, "motrix");
+  assert.equal(local("ja").checked, true);
+  action(2).click();
+  assert.equal(requests.length, 1);
+  const data = JSON.parse(requests[0].init.body);
+  assert.equal(data.downloader, "motrix");
+  assert.equal(data.auto_source, undefined);
+  respond(response({task:{id:"saved", downloader:"motrix", status:"queued"}}));
+  await tick();
+  $("#pi-download-settings .pi-pref-body button").click();
+  assert.equal(check("ja").checked, false);
+  assert.equal(requests.length, 1);
+});
+
+test("Single-engine and offline modes keep settings usable without advertising absent engines", async t => {
+  for (const engines of [[], ["thunder"], ["motrix"]]) {
+    const { w, $, all, visible, requests } = await searchFixture(t, 320, { engines, engine:"invalid" });
+    renderDownloadSettings(w);
+    assert.deepEqual(all(".pi-default-engine option").map(o => o.value), engines);
+    if (!engines.length) assert.match($(".pi-download-defaults").textContent, /未配置 NAS 下载器/);
+    Object.defineProperty(w, "localStorage", { get() { throw new Error("storage blocked"); } });
+    $('#pi-download-settings input[value="1080"]').click();
+    assert.deepEqual(visible(), ["r0"]);
+    assert.match($(".pi-default-note").textContent, /仅当前页面/);
+    assert.equal(requests.length, 0);
+  }
+});
 
 test("Quality and language filters, hidden state, show-all and reset are local only", async t => {
   const { w, $, all, action, search, check, visible, requests } =
@@ -293,7 +387,7 @@ test("No supported download engines leaves preferences, copy and local open usab
   assert.equal(requests.length, 0);
 });
 
-async function taskFixture(t, secure = true) {
+async function taskFixture(t, secure = true, lookup) {
   const errors = [], requests = [], notifications = [];
   const console = new VirtualConsole();
   console.on("jsdomError", err => errors.push(err.message));
@@ -329,7 +423,7 @@ async function taskFixture(t, secure = true) {
   w.fetch = async (url, init) => {
     if (url === "/api/nas/tasks") return response({ tasks: structuredClone(tasks), ready: { thunder: true, motrix: true } });
     requests.push({ url, init });
-    if (url.startsWith("/api/search?")) return response({ items: results });
+    if (url.startsWith("/api/search?")) return lookup ? lookup(url, init) : response({ items: results });
     if (["/api/nas/switch", "/api/nas/replace", "/api/nas/delete-preview", "/api/nas/delete", "/api/nas/download"].includes(url)) {
       return new Promise(resolve => { respond = resolve; });
     }
@@ -433,6 +527,51 @@ test("Switch only on explicit confirmation, no duplicate writes while waiting, r
   assert.match($(".row-list").textContent, /不再交接入库/);
   assert.equal($(".nas-switch"), null);
   assert.equal($(".nas-replace"), null);
+});
+
+test("Replacement scopes the selected source to this task and invalidates stale results", async t => {
+  const slow = [];
+  const { w, $, all, open, trigger, requests, refresh, finish } = await taskFixture(t, true,
+    () => new Promise(resolve => slow.push(resolve)));
+  const sources = [{id:"", name:"全部来源"}, {id:"first", name:"片源甲"}, {id:"second", name:"片源乙"}];
+  w.piSources = {get: () => "first", options: () => sources, name: id => sources.find(s => s.id === id)?.name};
+  await open();
+  $(".nas-replace").click();
+  const source = $(".nas-source");
+  const base = "/api/search?q=" + encodeURIComponent("片名");
+  const select = value => { source.value = value; trigger(source, "change"); };
+  const first = { id:"pick-a", title:"示例影片", source_id:"first" };
+  const second = { id:"pick-b", title:"新片源", source_id:"second" };
+  assert.equal(source.value, "first");
+  assert.equal(requests[0].url, base + "&source_id=first");
+  slow.shift()(response({items: [first,second]}));
+  await tick();
+  assert.equal(all(".nas-candidate").length, 1);
+  assert.match($(".nas-candidate small").textContent, /片源甲/);
+  $(".nas-candidate").click();
+  assert.equal($(".nas-confirm").disabled, false);
+  select("second");
+  assert.equal($(".nas-candidate"), null);
+  assert.equal($(".nas-confirm").disabled, true);
+  assert.equal(requests[1].url, base + "&source_id=second");
+  select("");
+  assert.equal(requests[1].init.signal.aborted, true);
+  assert.equal(requests[2].url, base);
+  const late = slow.shift();
+  slow.shift()(response({items: [first,second]}));
+  await tick();
+  late(response({items: []}));
+  await tick();
+  assert.deepEqual(all(".nas-candidate small").map(el => el.textContent), ["片源甲","片源乙"]);
+  all(".nas-candidate")[1].click();
+  await refresh();
+  assert.equal(source.value, "");
+  assert.equal(w.piSources.get(), "first");
+  assert.equal($(".nas-confirm").disabled, false);
+  $(".nas-confirm").click();
+  assert.equal(source.disabled, true);
+  assert.deepEqual(JSON.parse(requests[3].init.body), {id:"a", rid:"pick-b", downloader:"thunder"});
+  await finish({task:{id:"b", downloader:"thunder", status:"queued"}});
 });
 
 test("Replacement uses same-origin Cue search, retains input across polls and excludes current source", async t => {

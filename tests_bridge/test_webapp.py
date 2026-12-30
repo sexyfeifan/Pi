@@ -111,7 +111,7 @@ class WebAppTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_native_cue_and_frontend_contract(self):
         h = (await self.client.get('/healthz')).json()
-        self.assertIn(h['app'], ('Cue', 'Pi'))
+        self.assertEqual(h['app'], 'Pi')
         self.assertEqual((h['version'], h['demo_mode']), (__version__, False))
         state = (await self.client.get('/api/cue/state', headers=GET)).json()
         self.assertEqual(state['mode'], 'magnet')

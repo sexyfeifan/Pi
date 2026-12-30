@@ -162,7 +162,7 @@ def test_cue_115_qr_flow_and_redaction(tmp_path, monkeypatch):
     raw_diag = json.dumps(diag.json(), ensure_ascii=False)
     assert "secretcid" not in raw_diag
     assert "secretseid" not in raw_diag
-    assert diag.json()["app"] == "Cue"
+    assert diag.json()["app"] == "Pi"
 
 
 def test_p115_direct_adapter_operations():

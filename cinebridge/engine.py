@@ -79,16 +79,26 @@ class Engine:
             connection["config"]
         )
 
-    def search(self, query):
-        results = self.store.imported_resources(query)
+    def _active_sources(self, connections):
+        sources = [c for c in connections if c["kind"] not in DRIVE_KINDS and c["enabled"]]
+        if not sources and self.default_gateway:
+            return [self._builtin_source_conn()]
+        return sources
+
+    def search_sources(self, connections):
+        choices = [{"id": c["id"], "name": c["name"]} for c in self._active_sources(connections)]
+        return [*choices, {"id": "import", "name": "本地导入"}]
+
+    def search(self, query, source_id=""):
+        results = self.store.imported_resources(query) if source_id in ("", "import") else []
         errors = []
-        active_sources = [
-            c
-            for c in self.store.connections(private=True)
-            if c["kind"] not in DRIVE_KINDS and c["enabled"]
-        ]
-        if not active_sources and self.default_gateway:
-            active_sources = [self._builtin_source_conn()]
+        if source_id == "import":
+            return {"items": results, "errors": errors}
+        active_sources = self._active_sources(self.store.connections(private=True))
+        if source_id:
+            active_sources = [c for c in active_sources if c["id"] == source_id]
+            if not active_sources:
+                raise ValueError("所选片源已停用或不存在，请重新选择搜索片源")
         if not active_sources:
             return {"items": results, "errors": errors}
 
@@ -201,7 +211,7 @@ class Engine:
         c = self.store.connection(downloader_id, private=True)
         if not item or not c or c["kind"] not in DRIVE_KINDS or not c["enabled"]:
             raise ValueError("请选择有效资源和已启用的 115 连接")
-        return self.store.enqueue(item["title"], self.resolve(rid), c["id"], c["config"].get("root", "/Cue影音"))
+        return self.store.enqueue(item["title"], self.resolve(rid), c["id"], c["config"].get("root", "/派影音"))
 
     def tick(self):
         with self._tick_lock:
@@ -612,7 +622,7 @@ class Engine:
         c = self.store.connection(downloader_id, private=True)
         if not c or c["kind"] not in DRIVE_KINDS or not c["enabled"]:
             return 0
-        root = c["config"].get("root", "/Cue影音")
+        root = c["config"].get("root", "/派影音")
         promoted = 0
         for row in self.store.watchlist():
             if row["status"] != "ready_magnet" or not row.get("best_magnet"):
