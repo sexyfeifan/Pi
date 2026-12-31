@@ -25,3 +25,6 @@ secrets/
 .coverage
 
 compose.override.yaml
+
+**/library-status.json
+**/.pi-status-*

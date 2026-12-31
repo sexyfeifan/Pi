@@ -80,7 +80,8 @@ volumes:
 - 默认只绑定 `127.0.0.1`。Pi 的 `NAS_HOST` 必须与浏览器的主机名和端口一致。默认请用 `localhost` 访问。修改 `PI_PORT` 时，示例中的 `NAS_HOST=localhost:${PI_PORT}` 会跟随更新。迅雷和 Motrix 的本机端口可分别用 `THUNDER_PORT` 和 `MOTRIX_PORT` 更改。
 - 在另一台电脑使用 NAS 上的 Pi，可先建立 SSH 隧道，例如 `ssh -N -L 8766:127.0.0.1:8766 user@nas`，再从该电脑打开 [localhost:8766](http://localhost:8766)。需要登录迅雷时可额外转发 `2345`。请替换示例用户名和地址。
 - `NAS_LAN` 留空允许环回、RFC 1918 私网和 IPv6 ULA。可填写以逗号分隔的私有 CIDR，注意 Docker 端口转发可能改变应用看到的来源地址。此设置不会更改 Docker 端口绑定。
-- 需要远程入口时，先在本机设置远程登录密码，再同时设置 `PI_PUBLIC_HOST` 和 `PI_PROXY_PEER`。前者是公开域名，后者是应用实际看到的受信任代理 IP。当前入口要求 HTTPS、匹配的 Host、`X-Forwarded-Proto: https`、`CF-Ray`、`CF-Connecting-IP` 及同源验证。只使用能验证并传递真实 Cloudflare 请求头的代理，勿自行伪造这些头。保持原始服务及下载器面板不直接对公网开放。
+- 远程访问前先在本机设置外网访问密码。仅向受信任的反向代理开放服务端口，下载器面板保持内网访问。设置 `PI_PUBLIC_HOST` 为完整的外网主机名及非标准端口，`PI_PROXY_PEER` 为派实际看到的代理 IP。代理须保留 Host 并覆盖 `X-Forwarded-Proto` 为真实协议，只允许 HTTPS。派会核对代理地址、请求来源、登录状态。
+- `PI_PROXY_MODE=cloudflare` 为默认值，要求代理传递真实的 `CF-Ray` 和 `CF-Connecting-IP`。使用 Lucky 终止 TLS 时，改为 `PI_PROXY_MODE=lucky`，例如 `PI_PUBLIC_HOST=pi.example.org:8443`，把此域名单独转发到派的内网 HTTP 地址。不要透传用户提供的代理头。用无痕窗口检查登录页，未登录请求 `/api/nas/tasks` 必须返回 401。
 - `TMDB_READ_TOKEN` 可选，用于已确认影片的 TMDB 评分。未配置时仍可读取可用的豆瓣、IMDb 信息。妥善保管 `.env`，不要分享完整的 Compose 展开结果、令牌、数据库或未脱敏日志。
 - 默认镜像为 `sexyfeifan/pi:latest`。要在本地构建，可在完整源码目录执行 `docker build -t pi:local .`，再将 `.env` 的 `PI_IMAGE` 设为 `pi:local`。
 
@@ -89,3 +90,26 @@ volumes:
 切换前先检查下载任务，在可中断时执行 `docker compose down`。保留原 `.env` 的其他设置，修改 `PI_MODE` 后运行 `./install.sh --check` 和 `./install.sh`。切换模式保留命名卷，停用的下载器不会继续处理任务。
 
 更新镜像时先备份 `.env`、数据库、密钥、下载器状态和媒体卷，再执行 `docker compose pull` 和 `./install.sh`。检查状态可用 `docker compose ps`。卸载容器可用 `docker compose down`。请保留命名卷，附加 `--volumes` 会删除这些卷及其中的数据。
+
+## MovieClaw 入库核验
+
+这是一项可选的只读接入。通用镜像不携带用户的 MovieClaw 凭据，也不会自行读取媒体库。若已有本地核验程序，给派的网页容器增加一个只读目录挂载，例如在 `compose.override.yaml` 中加入以下设置。
+
+```yaml
+services:
+  pi:
+    volumes:
+      - ./status:/run/pi-status:ro
+    environment:
+      PI_LIBRARY_STATUS_FILE: /run/pi-status/library-status.json
+```
+
+在宿主机预先建立 `status` 目录，确保容器运行用户可以读取核验文件。核验程序每次生成新文件后原子替换同目录里的 `library-status.json`。以下示例中的时间为 Unix 秒数，任务编号取自派的任务列表。
+
+```json
+{"version":1,"checked_at":1798705800,"jobs":{"example_job_id":"imported"}}
+```
+
+- 可用状态为 `imported`、`pending`、`failed`、`partial` 和 `unknown`。文件仅存状态与时间，勿写入片名、路径或凭据。
+- 硬链接模式下，从下载器任务及清单定位交接文件，再核对 MovieClaw 对应监听台账与目标库仍在位的文件。仅当同一挂载下的文件设备号、inode 和大小一致，且台账完整时才报告已入库。可使用 [library_status.py](../nasbridge/library_status.py) 提供的 `publication` 与 `classify` 辅助函数。
+- 文件不存在时按未配置处理。已配置文件中没有匹配任务或证据不足时为待核对。超过 15 分钟未刷新时标明上次核验结果。核验状态不会触发删除或重新入库。

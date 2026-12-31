@@ -222,7 +222,7 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 
 _BRAND_HTML = (
     '<div class="brand" aria-label="派">'
-    '<img src="/static/icon.svg?v=pi-1.0.1" alt="" width="32" height="32">'
+    '<img src="/static/icon.svg?v=pi-1.0.2" alt="" width="32" height="32">'
     '<span>派</span></div>'
 )
 
@@ -234,7 +234,7 @@ def _render_external_blocked_html() -> str:
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <title>派 · 外网访问已受保护</title>
-    <link rel="icon" href="/static/icon.svg?v=pi-1.0.1" type="image/svg+xml" />
+    <link rel="icon" href="/static/icon.svg?v=pi-1.0.2" type="image/svg+xml" />
     <style>{_GATE_BASE_CSS}</style>
   </head>
   <body>
@@ -255,7 +255,7 @@ def _render_external_login_html() -> str:
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <title>派 · 外网访问验证</title>
-    <link rel="icon" href="/static/icon.svg?v=pi-1.0.1" type="image/svg+xml" />
+    <link rel="icon" href="/static/icon.svg?v=pi-1.0.2" type="image/svg+xml" />
     <style>{_GATE_BASE_CSS}</style>
   </head>
   <body>

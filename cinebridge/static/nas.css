@@ -333,3 +333,105 @@
   .pi-download-defaults .pi-chip { min-height: 36px; padding-inline: 8px; }
   .nas-source, .nas-target select, .pi-default-engine { min-height: 40px; padding-inline: 7px; }
 }
+
+/* Keep the count and completion filter accessible as the task list scrolls. */
+#nas-panel {
+  --nas-gap: 22px;
+  width: min(720px, calc(100vw - 36px));
+  max-height: min(900px, calc(100dvh - 36px));
+  background: linear-gradient(150deg, rgba(43,37,32,.98), rgba(19,20,24,.98) 48%);
+}
+#nas-panel[open] { display: flex; flex-direction: column; }
+#nas-panel .dialog-head {
+  padding: 12px var(--nas-gap) 4px;
+  border-bottom: 0;
+  flex: none;
+  gap: 12px;
+}
+#nas-panel .dialog-body {
+  min-height: 0;
+  max-height: none;
+  padding: 0 var(--nas-gap) calc(16px + env(safe-area-inset-bottom,0px));
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255,255,255,.24) transparent;
+}
+.nas-overview, .nas-counters, .nas-finished { display: flex; align-items: center; flex-wrap: wrap; }
+.nas-overview {
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 2px var(--nas-gap) 10px;
+  border-bottom: 1px solid var(--divider);
+  flex: none;
+  font-size: 13px;
+}
+.nas-counters { gap: 3px 10px; }
+.nas-total-speed { font-weight: 600; color: #99d3ff; }
+.nas-finished {
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+  color: var(--ink-soft);
+  min-height: 32px;
+}
+.nas-finished input { width: 16px; height: 16px; margin: 0; accent-color: #ffc980; cursor: pointer; }
+.nas-finished:has(input:checked) { color: #ffdaa0; }
+.nas-done-count {
+  font-size: 12px;
+  text-align: center;
+  min-width: 22px;
+  padding: 1px 6px;
+  background: rgba(255,255,255,.095);
+  border-radius: 18px;
+}
+.nas-list { display: grid; gap: 10px; padding-block: 3px 14px; }
+#nas-panel .nas-task {
+  min-width: 0;
+  border: 1px solid var(--panel-border);
+  background: rgba(255,255,255,.036);
+  border-radius: 15px;
+  padding: 13px 16px;
+}
+#nas-panel .nas-review { background: rgba(255,177,65,.065); border-color: rgba(255,177,65,.26); }
+#nas-panel .nas-done { background: rgba(113,211,167,.035); }
+.nas-task-meta { margin-top: 0; }
+.nas-task-meta .badge { font-size: 12px; }
+.nas-created { margin-left: auto; font-size: 11.5px; }
+#nas-panel .row-title { margin-top: 8px; font-size: 15px; line-height: 1.5; }
+.nas-progress { margin-top: 9px; font-size: 13px; font-weight: 550; }
+.nas-progress .task-progress { height: 6px; }
+.nas-done progress::-webkit-progress-value { background: #6ac49c; }
+.nas-done progress::-moz-progress-bar { background: #6ac49c; }
+.nas-stats { gap: 5px 14px; margin-top: 7px; }
+.nas-speed { font-size: 14px; }
+.nas-eta { color: #f2dfbd; }
+.nas-size { color: var(--ink); }
+.nas-library, .nas-review .nas-detail { color: #ffd59c; }
+.nas-done .nas-library { color: #a6dfc0; }
+.nas-task .nas-detail { margin-top: 8px; line-height: 1.6; }
+.nas-changes { margin-top: 11px; gap: 7px; }
+.nas-changes .btn-sm { min-height: 32px; }
+.nas-task .nas-sample { margin-left: auto; }
+@media (max-width: 640px) {
+  #nas-panel {
+    --nas-gap: 13px;
+    width: calc(100vw - 16px);
+    max-width: none;
+    max-height: calc(100dvh - 20px);
+    border-radius: 18px;
+  }
+  #nas-panel .dialog-head { padding-top: 7px; }
+  #nas-panel .nas-task { padding: 12px; border-radius: 13px; }
+  #nas-panel .row-title { font-size: 14px; }
+  .nas-finished { min-height: 36px; }
+  .nas-overview { font-size: 12px; padding-bottom: 5px; gap: 3px 6px; }
+  .nas-stats { gap: 4px 10px; }
+  .nas-size { order: -1; width: 100%; }
+  .nas-task .nas-sample { margin-left: 0; }
+  .nas-stats span { white-space: normal; }
+  .nas-created { margin-left: 0; }
+  .nas-changes .btn-sm { padding: 5px 10px; }
+}
+@media (max-height: 440px) {
+  #nas-panel .dialog-head { padding-block: 3px; }
+  .nas-overview { padding-block: 1px; }
+}

@@ -25,6 +25,7 @@ services:
       NAS_SOCKET: /ipc/nas.sock
       PI_PUBLIC_HOST: ${PI_PUBLIC_HOST:-}
       PI_PROXY_PEER: ${PI_PROXY_PEER:-}
+      PI_PROXY_MODE: ${PI_PROXY_MODE:-cloudflare}
       TMDB_READ_TOKEN: ${TMDB_READ_TOKEN:-}
     volumes:
       - pi-data:/data

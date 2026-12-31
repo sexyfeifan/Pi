@@ -45,6 +45,11 @@ class ThunderDeletion(unittest.IsolatedAsyncioTestCase):
         self.row = task()
         self.listed = self.row
         self.resources = []
+        self.resource_error = None
+        self.missing_detail = httpx.Response(402, json={
+            "HttpStatus": 404, "error_code": 5, "error": "task_not_found",
+            "error_details": [], "error_description": "sensitive",
+        })
         self.root = {
             "name": "Film", "file_size": 1000, "file_count": 2, "is_dir": True,
             "meta": {"bt_infohash": DIGEST.upper()},
@@ -68,6 +73,8 @@ class ThunderDeletion(unittest.IsolatedAsyncioTestCase):
         query = request.url.params
         if path == "/drive/v1/resource/list" and request.method == "POST":
             self.resources.append(json.loads(request.content))
+            if self.resource_error:
+                return self.resource_error
             return httpx.Response(200, json={"list": {"resources": [self.root]}})
         if request.method != "GET":
             self.writes.append((request.method, path, list(query.multi_items()), request.content))
@@ -79,6 +86,8 @@ class ThunderDeletion(unittest.IsolatedAsyncioTestCase):
             if self.writes:
                 self.checks.append("detail")
                 return self.after_detail
+            if self.row is None:
+                return self.missing_detail
             return httpx.Response(200, json={"task": self.row})
         self.assertEqual(path, "/drive/v1/tasks")
         if "type" in query:
@@ -97,6 +106,86 @@ class ThunderDeletion(unittest.IsolatedAsyncioTestCase):
 
     async def info(self):
         return await self.client.deletion_info(KEY, DIGEST)
+
+    async def test_recovery_of_legacy_orphan_uses_only_hash_and_exact_metadata(self):
+        self.listed = self.row = None
+        preview = await self.client.recovery_info(KEY, DIGEST, None, 1000)
+        self.assertEqual(
+            preview,
+            {
+                "key": KEY,
+                "status": "absent",
+                "empty": False,
+                "name": "Film",
+                "is_dir": True,
+                "files": ["Subs/a.srt", "movie.mkv"],
+                "count": 2,
+                "total": 1000,
+                "sizes": {"movie.mkv": 900, "Subs/a.srt": 100},
+            },
+        )
+        self.assertEqual(self.resources, [{"page_size": 2000, "urls": "magnet:?xt=urn:btih:" + DIGEST}])
+        self.assertIsNone(await self.client.recovery_info(KEY, DIGEST, None, None))
+        self.assertEqual(len(self.resources), 1)
+        with self.assertRaises(AdapterError):
+            await self.client.recovery_info(KEY, DIGEST, None, 999)
+        with patch.dict(self.root["meta"], bt_infohash="b" * 40), self.assertRaises(AdapterError):
+            await self.client.recovery_info(KEY, DIGEST, None, 1000)
+        self.assertFalse(self.writes)
+
+    async def test_recovery_distinguishes_current_task_saved_manifest_and_new_claims(self):
+        expected = await self.info()
+        self.assertEqual(await self.client.recovery_info(KEY, DIGEST, expected, 1000), expected)
+        self.listed = self.row = None
+        self.resources.clear()
+        self.assertEqual(
+            await self.client.recovery_info(KEY, DIGEST, expected, 1000),
+            dict(expected, status="absent"),
+        )
+        for other in (
+            peer(ROOT + "/Film"),
+            peer(ROOT + "/film/movie.mkv"),
+            dict(peer(ROOT + "/Other"), info_hash=DIGEST),
+            dict(peer(ROOT + "/Other"), url=MAGNET),
+            {"id": "unknown"},
+        ):
+            self.others = [other]
+            with self.assertRaises(AdapterError):
+                await self.client.recovery_info(KEY, DIGEST, expected, 1000)
+        self.assertFalse(self.resources)
+        self.assertFalse(self.writes)
+
+    async def test_missing_list_alone_or_generic_402_does_not_prove_absence(self):
+        self.listed = None
+        with self.assertRaises(AdapterError):
+            await self.client.recovery_info(KEY, DIGEST, None, 1000)
+        self.row = None
+        original = self.missing_detail.json()
+        for change in (
+            {"HttpStatus": 402},
+            {"error": "invalid_token"},
+            {"error_code": 6},
+            {"error_code": "5"},
+            {"error_code": 5.0},
+            {"task": task()},
+        ):
+            self.missing_detail = httpx.Response(402, json={**original, **change})
+            with self.subTest(change=list(change)), self.assertRaises(AdapterError):
+                await self.client.recovery_info(KEY, DIGEST, None, 1000)
+        self.assertFalse(self.resources)
+        self.assertFalse(self.writes)
+
+    async def test_exact_missing_receipt_and_unavailable_metadata_fall_back_to_archive_only(self):
+        before = await self.info()
+        self.after_detail = self.missing_detail
+        await self.client.delete_owned(KEY, DIGEST, before)
+        self.assertEqual(self.checks, ["detail", "list"])
+        self.assertEqual(len(self.writes), 1)
+        self.writes.clear()
+        self.listed = self.row = None
+        self.resource_error = httpx.Response(500)
+        self.assertIsNone(await self.client.recovery_info(KEY, DIGEST, None, 1000))
+        self.assertFalse(self.writes)
 
     async def test_exact_record_only_once_and_read_both_afterwards(self):
         before = await self.info()

@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+import hashlib
 import json
 import os
 import tempfile
@@ -38,9 +39,11 @@ class QueueDeletion(unittest.IsolatedAsyncioTestCase):
         self.lookup = AsyncMock(side_effect=lambda *a, **kw: copy.deepcopy(self.info))
         self.peer = AsyncMock(return_value=None)
         self.remove = AsyncMock(return_value=None)
+        self.recover = AsyncMock(side_effect=lambda engine, remote, digest, saved, total, **kw:
+                                 {**(saved or self.info), "status": "absent"})
         self.enterContext(patch.multiple(
             adapters, submit=self.create, poll=self.poll, check_peer=self.peer,
-            deletion_info=self.lookup, delete_owned=self.remove,
+            deletion_info=self.lookup, delete_owned=self.remove, recovery_info=self.recover,
             thunder_source=AsyncMock(return_value=MAGNET), probe=AsyncMock(),
             _call=AsyncMock(side_effect=AssertionError("unexpected real adapter call")),
         ))
@@ -88,7 +91,7 @@ class QueueDeletion(unittest.IsolatedAsyncioTestCase):
 
     async def confirmed(self, jid):
         result = await self.jobs.delete(jid, await self.ticket(jid))
-        self.assertEqual(result, {"deleted": True, "id": jid})
+        self.assertEqual(result, {"deleted": True, "id": jid, "action": "delete"})
         with self.assertRaises(Declined):
             self.jobs.public(jid)
 
@@ -121,7 +124,7 @@ class QueueDeletion(unittest.IsolatedAsyncioTestCase):
         results = await asyncio.gather(
             self.jobs.delete(jid, ticket), self.jobs.delete(jid, ticket), return_exceptions=True
         )
-        self.assertIn({"id": jid, "deleted": True}, results)
+        self.assertIn({"id": jid, "deleted": True, "action": "delete"}, results)
         self.assertEqual(sum(isinstance(r, Declined) for r in results), 1)
         self.remove.assert_awaited_once_with("thunder", REMOTE, DIGEST, self.info, directory=None)
         self.assertEqual(self.peer.await_count, 3)
@@ -189,7 +192,7 @@ class QueueDeletion(unittest.IsolatedAsyncioTestCase):
     async def test_complete_published_unknown_and_invalid_ids_do_not_reach_adapter(self):
         jid = await self.submit()
         for status in ("complete", "published", "unknown", "submitting", "deleting",
-                       "delete_check", "rejected"):
+                       "rejected"):
             self.jobs.set(jid, status=status)
             self.assertFalse(self.jobs.public(jid)["can_delete"])
             with self.assertRaises(Declined):
@@ -215,7 +218,7 @@ class QueueDeletion(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private receipt", str(failure.exception))
         self.restart()
         self.assertEqual(self.jobs.public(jid)["status"], "delete_check")
-        self.assertFalse(self.jobs.public(jid)["can_delete"])
+        self.assertTrue(self.jobs.public(jid)["can_delete"])
         with self.assertRaises(Declined):
             await self.jobs.delete(jid, ticket)
         self.assertTrue(target.exists())
@@ -229,6 +232,214 @@ class QueueDeletion(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.jobs.public(jid)["status"], "delete_check")
         self.assertTrue(target.exists())
         self.remove.assert_not_awaited()
+
+    async def test_delete_check_recovery_requires_new_ticket_and_never_repeats_missing_task(self):
+        jid = await self.submit()
+        target = self.put(self.cue / "Film.mkv.xltd")
+        self.remove.side_effect = adapters.Uncertain("unconfirmed")
+        old = await self.ticket(jid)
+        with self.assertRaises(Declined):
+            await self.jobs.delete(jid, old)
+        self.assertTrue(self.jobs._row(jid)["delete_proof"])
+        self.restart()
+        self.recover.assert_not_awaited()
+        with self.assertRaises(Declined):
+            await self.jobs.delete(jid, old)
+        preview = await self.jobs.delete_preview(jid)
+        self.assertEqual((preview["action"], preview["file_count"]), ("cleanup", 1))
+        self.assertTrue(target.exists())
+        result = await self.jobs.delete(jid, preview["confirmation"])
+        self.assertEqual(result["action"], "cleanup")
+        self.assertFalse(target.exists())
+        self.assertEqual(self.jobs.tasks(), [])
+        self.remove.assert_awaited_once()
+
+    async def test_delete_check_rejects_inode_or_manifest_change_across_restart(self):
+        jid = await self.submit()
+        target = self.put(self.cue / "Film.mkv.xltd")
+        self.remove.side_effect = adapters.Uncertain("missing")
+        with self.assertRaises(Declined):
+            await self.confirmed(jid)
+        target.rename(self.cue / "older")
+        self.put(target)
+        self.restart()
+        with self.assertRaises(Declined):
+            await self.jobs.delete_preview(jid)
+        self.assertTrue(target.exists())
+        self.remove.assert_awaited_once()
+
+    async def test_resume_partial_unlink_only_for_previously_recorded_inodes(self):
+        jid = await self.submit()
+        self.info.update(name="Film", is_dir=True, files=["a.mkv", "sub.srt"], count=2)
+        main = self.put(self.cue / "Film/a.mkv.xltd")
+        sub = self.put(self.cue / "Film/sub.srt")
+        self.remove.side_effect = adapters.Uncertain("missing")
+        with self.assertRaises(Declined):
+            await self.confirmed(jid)
+        main.unlink()
+        self.restart()
+        preview = await self.jobs.delete_preview(jid)
+        self.assertEqual((preview["action"], preview["file_count"]), ("cleanup", 1))
+        self.assertTrue(sub.exists())
+        await self.jobs.delete(jid, preview["confirmation"])
+        self.assertFalse(sub.exists())
+        self.remove.assert_awaited_once()
+
+    async def test_removed_private_directory_is_safe_to_archive_after_interruption(self):
+        jid = await self.submit()
+        child, directory = await self.replace(jid, "motrix")
+        self.info.update(key="other-remote")
+        self.remove.side_effect = adapters.Uncertain("timeout")
+        with self.assertRaises(Declined):
+            await self.confirmed(child)
+        directory.rmdir()
+        self.restart()
+        preview = await self.jobs.delete_preview(child)
+        self.assertEqual((preview["action"], preview["file_count"]), ("forget", 0))
+        await self.jobs.delete(child, preview["confirmation"])
+        self.assertEqual([task["id"] for task in self.jobs.tasks()], [jid])
+        self.remove.assert_awaited_once()
+
+    async def test_recovered_thunder_requires_exact_old_sizes_and_a_partial_marker(self):
+        jid = await self.submit()
+        self.jobs.set(jid, status="delete_check", total=64)
+        self.info.update(
+            is_dir=True,
+            name="Film",
+            files=["Film.mkv", "Extras.txt"],
+            count=2,
+            sizes={"Film.mkv": 57, "Extras.txt": 7},
+        )
+        target = self.put(self.cue / "Film/Film.mkv.xltd")
+        with self.assertRaises(Declined):
+            await self.jobs.delete_preview(jid)
+        extra = self.put(self.cue / "Film/Extras.txt")
+        extra.write_bytes(b"extra")
+        with self.assertRaises(Declined):
+            await self.jobs.delete_preview(jid)
+        extra.write_bytes(b"fixture")
+        target.write_bytes(b"x" * 58)
+        with self.assertRaises(Declined):
+            await self.jobs.delete_preview(jid)
+        target.write_bytes(b"")
+        preview = await self.jobs.delete_preview(jid)
+        self.assertEqual(preview["file_count"], 2)
+        target.write_bytes(b"new data")
+        with self.assertRaises(Declined):
+            await self.jobs.delete(jid, preview["confirmation"])
+        target.rename(target.with_suffix(""))
+        with self.assertRaises(Declined):
+            await self.jobs.delete_preview(jid)
+        self.remove.assert_not_awaited()
+
+    async def test_missing_placeholders_only_allowed_for_exact_zero_byte_partial_subset(self):
+        jid = await self.submit()
+        self.jobs.set(jid, status="delete_check", total=64, downloaded=0)
+        self.info.update(
+            is_dir=True,
+            name="Film",
+            files=["one.mkv", "two.mkv", "three.txt"],
+            count=3,
+            sizes={"one.mkv": 32, "two.mkv": 32, "three.txt": 0},
+        )
+        target = self.put(self.cue / "Film/one.mkv.xltd")
+        with self.assertRaises(Declined):
+            await self.jobs.delete_preview(jid)
+        target.write_bytes(b"")
+        self.jobs.set(jid, downloaded=1)
+        with self.assertRaises(Declined):
+            await self.jobs.delete_preview(jid)
+        self.jobs.set(jid, downloaded=0)
+        for name in ("three.txt", "foreign.xltd"):
+            extra = self.cue / "Film" / name
+            extra.write_bytes(b"")
+            with self.assertRaises(Declined):
+                await self.jobs.delete_preview(jid)
+            extra.unlink()
+        link = self.ready / "old.xltd"
+        os.link(target, link)
+        with self.assertRaises(Declined):
+            await self.jobs.delete_preview(jid)
+        link.unlink()
+        preview = await self.jobs.delete_preview(jid)
+        self.assertEqual((preview["action"], preview["file_count"]), ("cleanup", 1))
+        self.assertTrue(target.exists())
+        await self.jobs.delete(jid, preview["confirmation"])
+        self.assertFalse(target.exists())
+        self.remove.assert_not_awaited()
+
+    async def test_confirmation_cannot_turn_orphan_cleanup_into_remote_removal(self):
+        jid = await self.submit()
+        self.jobs.set(jid, status="delete_check")
+        target = self.put(self.cue / "Film.mkv.xltd")
+        ticket = await self.ticket(jid)
+        self.recover.side_effect = None
+        self.recover.return_value = self.info
+        with self.assertRaises(Declined):
+            await self.jobs.delete(jid, ticket)
+        self.assertTrue(target.exists())
+        self.remove.assert_not_awaited()
+        await self.confirmed(jid)
+
+    async def test_archive_only_never_touches_an_unverified_directory_or_remote(self):
+        jid = await self.submit()
+        self.jobs.set(jid, status="delete_check")
+        target = self.put(self.cue / "Film.mkv.xltd")
+        self.recover.side_effect = None
+        self.recover.return_value = None
+        preview = await self.jobs.delete_preview(jid)
+        self.assertEqual(preview["action"], "forget")
+        result = await self.jobs.delete(jid, preview["confirmation"])
+        self.assertEqual(result["action"], "forget")
+        self.restart()
+        self.assertFalse(self.jobs.tasks())
+        self.assertTrue(target.exists())
+        self.remove.assert_not_awaited()
+        self.assertEqual(
+            self.jobs.db.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()[0], "archived"
+        )
+
+    async def test_motrix_retry_removes_only_hash_verified_torrent_in_its_own_directory(self):
+        jid = await self.submit()
+        child, directory = await self.replace(jid, "motrix")
+        body = b"d4:name4:Filme"
+        digest = hashlib.sha1(body, usedforsecurity=False).hexdigest()
+        self.jobs.set(child, digest=digest)
+        self.info.update(key="other-remote")
+        movie = self.put(directory / "Film.mkv")
+        torrent = self.put(directory / (digest + ".torrent"))
+        with self.assertRaises(Declined):
+            await self.jobs.delete_preview(child)
+        torrent.write_bytes(b"d4:info" + body + b"e")
+        link = directory.parent / "spare"
+        os.link(torrent, link)
+        with self.assertRaises(Declined):
+            await self.jobs.delete_preview(child)
+        link.unlink()
+        ticket = await self.ticket(child)
+        torrent.write_bytes(b"wrong")
+        with self.assertRaises(Declined):
+            await self.jobs.delete(child, ticket)
+        self.remove.assert_not_awaited()
+        self.assertTrue(movie.exists())
+        torrent.write_bytes(b"d4:info" + body + b"e")
+        await self.confirmed(child)
+        self.assertFalse(directory.exists())
+
+    async def test_replaced_parent_keeps_published_child_and_relationship(self):
+        jid = await self.submit()
+        self.put(self.cue / "Film.mkv.xltd")
+        child, directory = await self.replace(jid, "motrix")
+        self.jobs.set(child, status="published", progress=100)
+        original = self.put(directory / "Film.mkv")
+        os.link(original, self.ready / "copy.mkv")
+        await self.confirmed(jid)
+        self.assertEqual([t["id"] for t in self.jobs.tasks()], [child])
+        self.assertTrue(original.samefile(self.ready / "copy.mkv"))
+        self.assertEqual(self.jobs._row(child)["parent_id"], jid)
+        self.assertEqual(
+            self.jobs.db.execute("SELECT status FROM jobs WHERE id=?", (jid,)).fetchone()[0], "archived"
+        )
 
     async def test_cross_engine_conflict_before_and_after_receipt(self):
         jid = await self.submit()

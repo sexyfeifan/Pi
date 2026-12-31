@@ -142,6 +142,10 @@ class Jobs:
         self.db.execute("BEGIN IMMEDIATE")
         try:
             columns = {r[1] for r in self.db.execute("PRAGMA table_info(jobs)")}
+            if "delete_proof" not in columns:
+                self.db.execute("ALTER TABLE jobs ADD COLUMN delete_proof TEXT")
+                self.db.execute("DROP INDEX IF EXISTS owned")
+                self.db.execute("DROP INDEX IF EXISTS one_child")
             # Both columns start out NULL for existing and legacy records.
             for name in ("auto_state", "auto_queue"):
                 if name not in columns:
@@ -169,10 +173,10 @@ class Jobs:
                 "UPDATE jobs SET zero_since=NULL WHERE auto_state='watching'"
             )
             self.db.execute(
-                "CREATE UNIQUE INDEX IF NOT EXISTS owned ON jobs(digest,downloader) WHERE status!='rejected'"
+                "CREATE UNIQUE INDEX IF NOT EXISTS owned ON jobs(digest,downloader) WHERE status NOT IN ('rejected','archived')"
             )
             self.db.execute(
-                "CREATE UNIQUE INDEX IF NOT EXISTS one_child ON jobs(parent_id) WHERE parent_id IS NOT NULL AND status!='rejected'"
+                "CREATE UNIQUE INDEX IF NOT EXISTS one_child ON jobs(parent_id) WHERE parent_id IS NOT NULL AND status NOT IN ('rejected','archived')"
             )
             self.db.execute("COMMIT")
         except BaseException:
@@ -204,7 +208,7 @@ class Jobs:
 
     def _row(self, jid):
         row = self.db.execute("SELECT * FROM jobs WHERE id=?", (jid,)).fetchone()
-        if not row:
+        if not row or row["status"] == "archived":
             raise Declined("未找到派中的这条任务")
         return row
 
@@ -227,12 +231,12 @@ class Jobs:
             and row["remote"]
             and re.fullmatch("[a-f0-9]{40}", row["digest"])
             and not self.db.execute(
-                "SELECT 1 FROM jobs WHERE parent_id=? AND status!='rejected'",
+                "SELECT 1 FROM jobs WHERE parent_id=? AND status NOT IN ('rejected','archived')",
                 (row["id"],),
             ).fetchone()
         )
         data["can_delete"] = bool(
-            (eligible or row["status"] == "replaced")
+            (eligible or row["status"] in ("replaced", "delete_check"))
             and row["remote"]
             and row["downloader"] in self.engines
             and re.fullmatch("[a-f0-9]{40}", row["digest"])
@@ -260,7 +264,7 @@ class Jobs:
         return [
             self._view(r)
             for r in self.db.execute(
-                "SELECT * FROM jobs WHERE status!='rejected' AND downloader IN (?,?) "
+                "SELECT * FROM jobs WHERE status NOT IN ('rejected','archived') AND downloader IN (?,?) "
                 "ORDER BY created_at DESC,rowid DESC LIMIT 160",
                 (*self.engines, None, None)[:2],
             )
@@ -348,7 +352,7 @@ class Jobs:
             if self.delete_lock.locked():
                 raise Declined("正在清理下载文件，请稍后再提交")
             same = self.db.execute(
-                "SELECT id,downloader FROM jobs WHERE digest=? AND status!='rejected' ORDER BY (status='replaced'),rowid DESC",
+                "SELECT id,downloader FROM jobs WHERE digest=? AND status NOT IN ('rejected','archived') ORDER BY (status='replaced'),rowid DESC",
                 (digest,),
             ).fetchone()
             if same:
@@ -445,7 +449,7 @@ class Jobs:
         while queue:
             choice = queue.pop(0)
             if not self.db.execute(
-                "SELECT 1 FROM jobs WHERE digest=? AND status!='rejected'",
+                "SELECT 1 FROM jobs WHERE digest=? AND status NOT IN ('rejected','archived')",
                 (choice["digest"],),
             ).fetchone():
                 return choice, queue
@@ -517,7 +521,7 @@ class Jobs:
             if not switching and digest == old["digest"]:
                 raise Declined("这是原来的下载源，请选择另一个版本")
             if self.db.execute(
-                "SELECT 1 FROM jobs WHERE digest=? AND id!=? AND status!='rejected'",
+                "SELECT 1 FROM jobs WHERE digest=? AND id!=? AND status NOT IN ('rejected','archived')",
                 (digest, jid),
             ).fetchone():
                 raise Declined("所选资源已有任务，请核对任务列表")
@@ -631,16 +635,55 @@ class Jobs:
         directory = self._directory(row)
         try:
             async with asyncio.timeout(30):
-                info = await adapters.deletion_info(
-                    kind, row["remote"], row["digest"], directory=directory
-                )
-                if (
-                    info["status"] not in CHANGEABLE
-                    or clean_title(info["name"]) != info["name"]
-                ):
+                saved = cleanup.restore(row)
+                if row["status"] == "delete_check":
+                    info = await adapters.recovery_info(
+                        kind,
+                        row["remote"],
+                        row["digest"],
+                        saved["info"] if saved else None,
+                        row["total"],
+                        directory=directory,
+                    )
+                else:
+                    try:
+                        info = await adapters.deletion_info(
+                            kind, row["remote"], row["digest"], directory=directory
+                        )
+                    except adapters.AdapterError:
+                        if row["status"] != "replaced":
+                            raise
+                        # No prior deletion evidence: only an absent record may
+                        # be archived here. Never rebuild a replaced task by title.
+                        info = await adapters.recovery_info(
+                            kind,
+                            row["remote"],
+                            row["digest"],
+                            None,
+                            None,
+                            directory=directory,
+                        )
+                if info is None:
+                    info = {
+                        "status": "absent",
+                        "name": "未确认可清理的文件",
+                        "is_dir": False,
+                        "files": [],
+                        "empty": True,
+                    }
+                if info["status"] not in CHANGEABLE | {"absent"} or clean_title(info["name"]) != info["name"]:
                     raise ValueError
-                await adapters.check_peer(kind, info, directory=directory)
-                plan = await asyncio.to_thread(cleanup.inventory, self.base, row, info)
+                action = "delete"
+                plan = None
+                if info["status"] == "absent":
+                    action = "forget" if info["empty"] else "cleanup"
+                if action != "forget":
+                    await adapters.check_peer(kind, info, directory=directory)
+                    plan = await asyncio.to_thread(cleanup.inventory, self.base, row, info)
+                    if plan is not None:
+                        cleanup.verify_saved(saved, info, plan)
+                    if action == "cleanup" and (plan is None or not plan[1] and not row["subdir"]):
+                        action = "forget"
                 binding = tuple(
                     row[k]
                     for k in (
@@ -653,7 +696,7 @@ class Jobs:
                         "status",
                     )
                 )
-                return binding, info, plan
+                return binding, info, plan, action
         except (
             OSError,
             KeyError,
@@ -662,7 +705,7 @@ class Jobs:
             TimeoutError,
             adapters.AdapterError,
         ):
-            raise Declined("无法确认下载器、文件归属或任务状态，未执行删除") from None
+            raise Declined("无法核实任务归属或文件清单，已保护文件。请检查下载器、共享文件或硬链接") from None
 
     async def delete_preview(self, jid):
         self._row(jid)
@@ -671,11 +714,7 @@ class Jobs:
             evidence = await self._delete_plan(row)
             info = evidence[1]
             ticket = secrets.token_hex(32)
-            self.tickets = {
-                k: v
-                for k, v in self.tickets.items()
-                if v[0] > time.monotonic() and k != jid
-            }
+            self.tickets = {k: v for k, v in self.tickets.items() if v[0] > time.monotonic() and k != jid}
             if len(self.tickets) >= 64:
                 raise Declined("待确认的任务过多，请稍后再试")
             self.tickets[jid] = (time.monotonic() + 120, ticket, evidence)
@@ -683,6 +722,8 @@ class Jobs:
                 "id": jid,
                 "title": row["title"],
                 "downloader": row["downloader"],
+                "action": evidence[3],
+                "file_count": sum(not ident[2] for ident in evidence[2][1].values()) if evidence[2] else 0,
                 "name": info["name"],
                 "is_dir": info["is_dir"],
                 "empty": info["empty"],
@@ -710,19 +751,18 @@ class Jobs:
             ):
                 raise Declined("确认已失效，请重新核对任务")
             del self.tickets[jid]
-            if self.db.execute(
-                "SELECT 1 FROM jobs WHERE status='submitting'"
-            ).fetchone():
+            if self.db.execute("SELECT 1 FROM jobs WHERE status='submitting'").fetchone():
                 raise Declined("请等待新下载提交完成后再确认")
             evidence = await self._delete_plan(row)
             if evidence != saved[2] or time.monotonic() >= saved[0]:
                 raise Declined("任务或文件已变化，请重新核对")
-            _, info, plan = evidence
+            _, info, plan, action = evidence
             kind = row["downloader"]
             directory = self._directory(row)
             self.set(
                 jid,
                 status="deleting",
+                delete_proof=cleanup.proof(row, info, plan) if plan is not None else row["delete_proof"],
                 auto_state=None,
                 auto_queue=None,
                 speed=None,
@@ -731,29 +771,43 @@ class Jobs:
             )
             try:
                 async with asyncio.timeout(40):
-                    await adapters.delete_owned(
-                        kind, row["remote"], row["digest"], info, directory=directory
-                    )
-                    await adapters.check_peer(kind, info, directory=directory)
-                await asyncio.to_thread(cleanup.clean, self.base, row, info, plan)
+                    if action == "delete":
+                        await adapters.delete_owned(
+                            kind, row["remote"], row["digest"], info, directory=directory
+                        )
+                    if action != "forget":
+                        await adapters.check_peer(kind, info, directory=directory)
+                if action != "forget":
+                    await asyncio.to_thread(cleanup.clean, self.base, row, info, plan)
                 self.db.execute("BEGIN IMMEDIATE")
                 try:
                     if row["legacy"]:
-                        self.db.execute(
-                            "INSERT OR IGNORE INTO retired(id) VALUES(?)", (jid,)
+                        self.db.execute("INSERT OR IGNORE INTO retired(id) VALUES(?)", (jid,))
+                    # Retain the original owner for replacement chains, even
+                    # when its child has already been handed off to the library.
+                    if (
+                        action == "forget"
+                        or self.db.execute("SELECT 1 FROM jobs WHERE parent_id=?", (jid,)).fetchone()
+                    ):
+                        self.set(
+                            jid,
+                            status="archived",
+                            delete_proof=None,
+                            message="仅归档记录" if action == "forget" else "已删除",
                         )
-                    self.db.execute("DELETE FROM jobs WHERE id=?", (jid,))
+                    else:
+                        self.db.execute("DELETE FROM jobs WHERE id=?", (jid,))
                     self.db.execute("COMMIT")
                 except BaseException:
                     self.db.execute("ROLLBACK")
                     raise
             except (Exception, asyncio.CancelledError) as exc:
-                msg = "删除未能全部确认，请检查下载器和原文件。不会自动重试"
+                msg = "清理未完成，未自动重试。请重新核对任务和残留文件"
                 self.set(jid, status="delete_check", message=msg)
                 if isinstance(exc, asyncio.CancelledError):
                     raise
                 raise Declined(msg) from None
-            return {"deleted": True, "id": jid}
+            return {"deleted": True, "id": jid, "action": action}
 
     def manifest(self, row, files):
         if not files or len(files) > 2048:

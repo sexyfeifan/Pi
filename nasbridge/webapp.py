@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from cinebridge.app import create_app
 from cinebridge.core import normalize_magnet
 
-from . import auto_source
+from . import auto_source, library_status
 from .config import enabled_engines, private_networks
 
 SOCKET = os.getenv("NAS_SOCKET", "/ipc/nas.sock")
@@ -22,11 +22,12 @@ SITE = os.getenv("NAS_HOST", "").strip().lower() or "localhost:8766"
 LAN = private_networks(os.getenv("NAS_LAN", ""))
 
 
-# The NAS is never a public proxy. Only the named tunnel's LAN peer can
-# present a public Host. The upstream app still authenticates every session.
+# Pin the host and the direct proxy peer before treating any forwarded
+# information as authoritative. Authentication is always done by Pi.
 EDGE_HOST = os.getenv("PI_PUBLIC_HOST", "").strip().lower()
 EDGE_ORIGIN = "https://" + EDGE_HOST
 EDGE_PEER = os.getenv("PI_PROXY_PEER", "").strip()
+PROXY_MODE = os.getenv("PI_PROXY_MODE", "cloudflare").strip().lower()
 
 
 def local_ok(request):
@@ -51,9 +52,15 @@ def edge_ok(request):
         and request.client is not None
         and request.client.host == EDGE_PEER
         and request.headers.get("host", "").lower() == EDGE_HOST
-        and request.headers.get("x-forwarded-proto") == "https"
-        and bool(request.headers.get("cf-ray"))
-        and bool(request.headers.get("cf-connecting-ip"))
+        and request.headers.getlist("x-forwarded-proto") == ["https"]
+        and (
+            PROXY_MODE == "lucky"
+            or (
+                PROXY_MODE == "cloudflare"
+                and bool(request.headers.get("cf-ray"))
+                and bool(request.headers.get("cf-connecting-ip"))
+            )
+        )
     )
 
 
@@ -168,8 +175,11 @@ async def forward(data=None, *, path="/download"):
             )
             if r.status_code not in (200, 409, 422, 429):
                 raise ValueError
+            payload = r.json()
+            if data is None and r.status_code == 200 and isinstance(payload, dict):
+                await asyncio.to_thread(library_status.annotate, payload.get("tasks"))
             return JSONResponse(
-                r.json(),
+                payload,
                 status_code=r.status_code,
                 headers={"Cache-Control": "no-store"},
             )
@@ -199,7 +209,7 @@ def attach(app):
             return JSONResponse(
                 {"detail": "请通过受信任的 HTTPS 入口访问"}, status_code=403
             )
-        if h.get("origin", EDGE_ORIGIN) != EDGE_ORIGIN or (
+        if len(h.getlist("origin")) > 1 or h.get("origin", EDGE_ORIGIN) != EDGE_ORIGIN or (
             request.method not in ("GET", "HEAD", "OPTIONS")
             and h.get("origin") != EDGE_ORIGIN
         ):

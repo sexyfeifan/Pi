@@ -210,7 +210,16 @@ class Downloader:
                 raise Conflict("下载器已存在相同或冲突的任务")
             if create and code in (401, 403, 404, 405, 413, 415, 429):
                 raise Rejected(f"下载器明确拒绝投递（HTTP {code}）")
-            check(response.is_success, f"下载器管理接口返回 HTTP {code}")
+            # Docker Thunder wraps a missing task's JSON 404 in HTTP 402.
+            # Authentication and all other 402 failures must still fail closed.
+            missing_detail = (
+                code == 402
+                and missing_ok
+                and self.kind == "thunder"
+                and method == "GET"
+                and re.fullmatch(r"/drive/v1/tasks/[^/]+", endpoint)
+            )
+            check(response.is_success or missing_detail, f"下载器管理接口返回 HTTP {code}")
             raw = bytearray()
             async for chunk in response.aiter_bytes():
                 raw.extend(chunk)
@@ -220,9 +229,23 @@ class Downloader:
         if html:
             return raw.decode("utf-8", errors="replace")
         try:
-            return json.loads(raw)
+            result = json.loads(raw)
         except (ValueError, RecursionError):
             raise AdapterError("下载器未返回有效的 JSON") from None
+        if missing_detail:
+            check(
+                isinstance(result, dict)
+                and type(result.get("HttpStatus")) is int
+                and result["HttpStatus"] == 404
+                and type(result.get("error_code")) is int
+                and result["error_code"] == 5
+                and result.get("error") == "task_not_found"
+                and result.get("task") is None
+                and "id" not in result,
+                "下载器管理接口返回 HTTP 402",
+            )
+            return None
+        return result
 
     def report(
         self,

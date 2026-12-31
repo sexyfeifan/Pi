@@ -106,6 +106,9 @@ for (const width of [390, 1280]) test("Pi UI at " + width, async t => {
   tasks[0].status = "published";
   $("#nas-panel .text-link").click();
   await tick();
+  assert.equal($(".nas-done-count").textContent, "1");
+  assert.equal($(".nas-task"), null);
+  $(".nas-show-completed").click();
   assert.match($("#nas-panel").textContent, /已放入待入库目录/);
   assert.doesNotMatch($("#nas-panel").textContent, /已入库/);
   $("#nas-panel .icon-close").click();
@@ -465,6 +468,76 @@ test("Auto fallback warns once when candidates run out after an existing stall",
   assert.equal($(".nas-alert-summary").hidden, true);
 });
 
+test("Completion filter only hides passed work, preserves exceptions and remembers the browser choice", async t => {
+  const { $, all, open, task, tasks, refresh, w, requests } = await taskFixture(t);
+  const movie = (id, status, extra = {}) => ({id, title:id, status, kind:"movie", downloader:"motrix", ...extra});
+  tasks.push(
+    movie("unverified", "published"),
+    movie("verified", "published", { library_status:"imported", library_message:"识别成功", library_checked_at:1700000000 }),
+    movie("episode", "complete", {kind:"tv", message:"剧集仅下载，未交给电影库"}),
+    movie("file-check", "complete", {message:"等待核对磁盘文件"}),
+    movie("failed-transfer", "complete", {message:"未交接：文件识别异常"}),
+    movie("waiting", "published", {library_status:"pending"}),
+    movie("bad", "published", {library_status:"failed",library_message:"入库失败，请检查命名"}),
+    movie("partial", "published", {library_status:"partial"}),
+    movie("unknown", "published", {library_status:"unknown"}),
+    movie("old-task", "replaced"), movie("uncertain", "delete_check"), movie("broken", "error")
+  );
+  await open();
+  const names = () => all(".nas-task .row-title").map(e => e.textContent).sort();
+  const expected = [task.title,"file-check","failed-transfer","waiting","bad","partial","unknown","old-task","uncertain","broken"].sort();
+  assert.equal($(".nas-show-completed").checked, false);
+  assert.equal($(".nas-done-count").textContent, "3");
+  assert.deepEqual(names(), expected);
+  assert.equal($(".nas-list > .nas-task").classList.contains("nas-review"), true);
+  for (const label of ["等待入库确认","入库失败","部分入库","入库待核对","删除待核对","等待核对磁盘文件"]) {
+    assert.ok($(".nas-list").textContent.includes(label));
+  }
+  assert.doesNotMatch($(".nas-list").textContent, /已入库/);
+  $(".nas-show-completed").click();
+  assert.equal(all(".nas-task").length, tasks.length);
+  assert.equal(all(".nas-done").length, 3);
+  assert.match($(".nas-list").textContent, /已入库/);
+  assert.match($(".nas-list").textContent, /识别成功.*核验/);
+  assert.equal(w.localStorage.getItem("pi.tasks.showCompleted.v1"), "1");
+  $("#nas-panel .icon-close").click();
+  await open();
+  assert.equal($(".nas-show-completed").checked, true);
+  $(".nas-show-completed").click();
+  await refresh();
+  assert.equal(w.localStorage.getItem("pi.tasks.showCompleted.v1"), "0");
+  assert.deepEqual(names(), expected);
+  assert.equal(requests.length, 0);
+});
+
+test("Transfer estimates use fresh samples, preserve missing values and keep keyboard focus on polling", async t => {
+  const { $, w, open, task, refresh } = await taskFixture(t);
+  task.created_at = task.sampled_at - 1000;
+  task.progress = null;
+  await open();
+  assert.match($(".nas-created").textContent, /创建 .*\d\d:\d\d/);
+  assert.match($(".nas-sample").textContent, /采样 .*\d\d:\d\d:\d\d/);
+  assert.match($(".nas-progress").textContent, /6\.67%/);
+  assert.equal($(".nas-total-speed").textContent, "1.00 MiB/s");
+  assert.equal($(".nas-eta").textContent, "预计剩余 7 小时 57 分钟");
+  assert.equal($(".nas-peers").textContent, "连接 3 人");
+  $(".nas-replace").focus();
+  task.sampled_at -= 120;
+  await refresh();
+  assert.equal(w.document.activeElement, $(".nas-replace"));
+  assert.equal($(".nas-total-speed"), null);
+  assert.equal($(".nas-eta").textContent, "剩余时间待估算");
+  assert.match($(".nas-speed").textContent, /上次/);
+  Object.assign(task, {downloaded:null, total:null, seeds:null, peers:null, speed:0, sampled_at:Date.now()/1000});
+  task.zero_since = task.sampled_at - 155;
+  await refresh();
+  assert.equal($(".nas-eta").textContent, "零速 2 分钟");
+  assert.equal($(".nas-peers").textContent, "连接 未提供");
+  assert.equal($(".nas-seeds").textContent, "做种 未提供");
+  assert.equal($(".nas-progress"), null);
+  assert.equal($(".nas-size").textContent, "已下 未提供 / 未提供");
+});
+
 test("Two decimals, real zero vs missing seeds, stall alert once per episode, opt-in tab notices", async t => {
   const { $, open, task, notifications, refresh, w } = await taskFixture(t);
   assert.equal(w.Notification.permission, "default");
@@ -763,12 +836,20 @@ test("Mismatched preview, service rejection and uncertain deletion do not leak r
   await refresh();
   assert.ok($(".nas-task"));
   assert.match($(".nas-feedback").textContent, /删除结果未知/);
-  assert.equal($(".nas-delete"), null);
+  assert.ok($(".nas-delete"));
+  assert.equal($(".nas-delete-confirm"), null);
   assert.ok(!w.document.body.innerHTML.includes(deletionPreview().confirmation));
   assert.equal(requests.filter(r => r.url === "/api/nas/delete").length, 2);
+  $(".nas-delete").click();
+  assert.equal(requests.at(-1).url, "/api/nas/delete-preview");
+  await finish(deletionPreview({confirmation:"new-receipt"}));
+  assert.equal(requests.filter(r => r.url === "/api/nas/delete").length, 2);
+  $(".nas-delete-confirm").click();
+  assert.deepEqual(JSON.parse(requests.at(-1).init.body), {id:"a",confirmation:"new-receipt"});
+  await finish({detail:"refused"},409);
 });
 
-test("Deletion is strictly opt-in. Deleting and delete_check tasks show no actions", async t => {
+test("Deletion is strictly opt-in. Only authorized delete_check tasks can request a fresh preview", async t => {
   const { $, open, task, refresh } = await taskFixture(t);
   await open();
   assert.equal($(".nas-delete"), null);
@@ -780,9 +861,61 @@ test("Deletion is strictly opt-in. Deleting and delete_check tasks show no actio
   assert.equal($(".nas-changes"), null);
   assert.match($(".nas-task").textContent, /正在删除/);
   task.status = "delete_check";
+  task.can_delete = false;
   await refresh();
   assert.equal($(".nas-changes"), null);
   assert.match($(".nas-task").textContent, /删除待核对/);
+  task.can_delete = true;
+  await refresh();
+  assert.equal($(".nas-switch, .nas-replace"), null);
+  assert.match($(".nas-delete").textContent, /重新核对/);
+});
+
+for (const action of ["cleanup","forget"]) test("A residual " + action + " needs its own preview and fresh explicit confirmation", async t => {
+  const { $, task, tasks, open, requests, finish, refresh } = await taskFixture(t);
+  Object.assign(task, {status:"delete_check", can_delete:true});
+  await open();
+  $(".nas-delete").click();
+  const preview = deletionPreview({action, file_count:2, is_dir:true, name:"演示文件夹"});
+  await finish(preview);
+  assert.equal(requests.length, 1);
+  assert.equal($(".nas-overview").hidden, true);
+  if (action === "cleanup") {
+    assert.match($(".nas-delete-details").textContent, /演示文件夹.*2 个/);
+    assert.match($(".nas-delete-warning").textContent, /永久删除.*无法恢复.*不会操作下载器/);
+    assert.match($(".nas-delete-confirm").textContent, /清理残留文件/);
+  } else {
+    assert.doesNotMatch($(".nas-delete-card").textContent, /演示文件夹|永久删除|停止/);
+    assert.match($(".nas-delete-warning").textContent, /下载器任务和本地文件都会保留/);
+    assert.match($(".nas-delete-confirm").textContent, /仅移除记录/);
+  }
+  await refresh();
+  assert.equal(requests.length, 1);
+  $(".nas-delete-confirm").click();
+  $(".nas-delete-confirm").click();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(JSON.parse(requests[1].init.body), {id:"a", confirmation:preview.confirmation});
+  tasks.length = 0;
+  await finish({id:"a", deleted:true, action});
+  assert.equal($(".nas-task"), null);
+  assert.equal($(".nas-overview").hidden, false);
+  assert.match($(".nas-feedback").textContent, action === "forget" ? /记录.*文件未变更/ : /已清理残留文件/);
+});
+
+test("Unknown cleanup actions and a state change during confirmation are not actionable", async t => {
+  const { $, task, open, requests, finish, refresh } = await taskFixture(t);
+  Object.assign(task, {status:"delete_check", can_delete:true});
+  await open();
+  $(".nas-delete").click();
+  await finish(deletionPreview({action:"unexpected"}));
+  assert.equal($(".nas-delete-confirm"), null);
+  $(".nas-delete").click();
+  await finish(deletionPreview({action:"cleanup", file_count:1}));
+  task.status = "downloading";
+  await refresh();
+  assert.ok($(".nas-delete-confirm").disabled);
+  $(".nas-delete-confirm").click();
+  assert.ok(requests.every(r => r.url.endsWith("/delete-preview")));
 });
 
 test("Motrix default can be changed to Thunder per replacement without changing other controls", async t => {

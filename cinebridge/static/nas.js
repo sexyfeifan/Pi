@@ -15,10 +15,32 @@
   const engines = { auto: "自动", thunder: "迅雷", motrix: "Motrix" };
   const running = new Set(["preparing", "submitting", "queued", "downloading", "deleting"]);
   const deleting = task => ["deleting", "delete_check"].includes(task.status);
-  const canDelete = task => task?.can_delete === true && !deleting(task);
+  const canDelete = task => task?.can_delete === true && task.status !== "deleting";
   const lookup = (dict, key, fallback) => Object.hasOwn(dict, key) ? dict[key] : fallback;
   const engineName = value => lookup(engines, value, "NAS");
   const statusName = value => lookup(labels, value, "待核对");
+  const libraryLabels = {
+    imported: "已入库", pending: "等待入库确认", failed: "入库失败",
+    unknown: "入库待核对", partial: "部分入库"
+  };
+  function libraryState(task) {
+    if (task.status !== "published" || !task.library_status) return "";
+    return Object.hasOwn(libraryLabels, task.library_status) ? task.library_status : "unknown";
+  }
+  function completed(task) {
+    const state = libraryState(task);
+    if (state) return state === "imported";
+    if (task.status === "published") return true;
+    // A completed movie can still be waiting for a file check or a failed handoff.
+    return task.status === "complete" && task.kind === "tv" &&
+      !/核对|核实|失败|异常|错误|中断|待确认|待处理/.test(task.message || "");
+  }
+  function taskLabel(task) {
+    if (task.status === "complete" && !completed(task)) {
+      return task.kind === "tv" ? "下载待核对" : /未交接|失败|异常/.test(task.message || "") ? "交接待核对" : "等待交接";
+    }
+    return libraryLabels[libraryState(task)] || statusName(task.status);
+  }
 
   function el(tag, cls, text) {
     const node = document.createElement(tag);
@@ -39,7 +61,11 @@
     return Array.from(value.replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g, " ").trim()).slice(0, limit).join("") || fallback;
   }
   function percent(task) {
-    return Number.isFinite(task.progress) ? Math.min(100, Math.max(0, task.progress)) : null;
+    if (Number.isFinite(task.progress)) return Math.min(100, Math.max(0, task.progress));
+    if (Number.isFinite(task.total) && task.total > 0 && Number.isFinite(task.downloaded) && task.downloaded >= 0) {
+      return Math.min(100, task.downloaded / task.total * 100);
+    }
+    return ["complete","published"].includes(task.status) ? 100 : null;
   }
   const headers = { Accept: "application/json", "X-Cue-Request": "1" };
   const api = (path, body) => request("/api/nas/" + path, body);
@@ -94,7 +120,25 @@
   const service = el("div", "nas-service");
   const warning = el("p", "help error");
   warning.setAttribute("role", "status");
-  const list = el("ul", "row-list");
+  const list = el("ul", "row-list nas-list");
+  list.id = "nas-task-list";
+  const displayKey = "pi.tasks.showCompleted.v1";
+  const overview = el("div", "nas-overview");
+  const counters = el("div", "nas-counters num");
+  const filter = el("label", "nas-finished");
+  const showCompleted = el("input", "nas-show-completed");
+  showCompleted.type = "checkbox";
+  showCompleted.setAttribute("aria-controls", list.id);
+  const finishedCount = el("span", "nas-done-count num");
+  try { showCompleted.checked = localStorage.getItem(displayKey) === "1"; }
+  catch { /* Default to active tasks only. */ }
+  showCompleted.addEventListener("change", () => {
+    try { localStorage.setItem(displayKey, showCompleted.checked ? "1" : "0"); }
+    catch { /* Session-only when browser storage isn't available. */ }
+    renderPanel();
+  });
+  filter.append(showCompleted, el("span", "", "显示已完成"), finishedCount);
+  overview.append(counters, filter);
   const alertSummary = el("p", "nas-alert-summary");
   alertSummary.setAttribute("role", "status");
   const feedback = el("p", "nas-feedback");
@@ -105,7 +149,7 @@
   const services = el("div", "nas-service-line");
   services.append(service);
   body.append(services, warning, feedback, alertSummary, editor, list, el("p", "nas-foot", "电影完成后会硬链接至 ready 目录，剧集仅下载。可另行配置媒体库监控 ready。"));
-  panel.append(head, body);
+  panel.append(head, overview, body);
   panel.addEventListener("keydown", e => e.stopPropagation());
   let onBackdrop = false;
   panel.addEventListener("pointerdown", e => { onBackdrop = e.target === panel; });
@@ -151,20 +195,64 @@
     const mins = Math.max(10, Math.floor((Date.now() / 1000 - task.zero_since) / 60));
     return "已停滞 " + (mins >= 60 ? Math.floor(mins / 60) + " 小时 " : "") + mins % 60 + " 分钟";
   }
+  function dateLabel(value, clock = false) {
+    if (!Number.isFinite(value) || value <= 0) return "";
+    const date = new Date(value * 1000);
+    if (!Number.isFinite(date.getTime())) return "";
+    const today = new Date();
+    const sameDay = date.toDateString() === today.toDateString();
+    const year = today.getFullYear() === date.getFullYear() ? "" : date.getFullYear() + "年";
+    const day = sameDay && clock ? "" : year + (date.getMonth() + 1) + "月" + date.getDate() + "日 ";
+    return day + date.toTimeString().slice(0, clock ? 8 : 5);
+  }
+  function duration(seconds) {
+    if (seconds < 60) return Math.max(1, Math.ceil(seconds)) + " 秒";
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return minutes + " 分钟";
+    const hours = Math.floor(minutes / 60);
+    if (hours >= 24) return Math.floor(hours / 24) + " 天 " + hours % 24 + " 小时";
+    return hours + " 小时 " + minutes % 60 + " 分钟";
+  }
+  function currentSample(task) {
+    if (stale || !dateLabel(task.sampled_at)) return false;
+    const age = Date.now() / 1000 - task.sampled_at;
+    return age >= -30 && age <= 75;
+  }
+  function timeLeft(task) {
+    if (task.status !== "downloading" || !currentSample(task) ||
+        !Number.isFinite(task.speed) || task.speed <= 0 ||
+        !Number.isFinite(task.downloaded) || task.downloaded < 0 ||
+        !Number.isFinite(task.total) || task.total <= task.downloaded) return "";
+    const estimate = (task.total - task.downloaded) / task.speed;
+    return Number.isFinite(estimate) ? duration(estimate) : "";
+  }
   function metrics(task) {
     const stats = el("div", "nas-stats num");
-    const speed = Number.isFinite(task.speed) && task.speed >= 0;
-    const seeds = Number.isInteger(task.seeds) && task.seeds >= 0;
-    stats.append(
-      el("span", "nas-speed", speed ? amount(task.speed) + "/s" : "速度未提供"),
-      el("span", "nas-size", "已下 " + amount(task.downloaded) + " / " + amount(task.total)),
-      el("span", "nas-seeds", "做种 " + (seeds ? task.seeds + " 人" : "未提供"))
-    );
-    if (Number.isInteger(task.peers) && task.peers >= 0) stats.append(el("span", "", "连接 " + task.peers));
-    if (Number.isFinite(task.sampled_at) && task.sampled_at > 0) {
-      const when = new Date(task.sampled_at * 1000);
-      stats.append(el("span", "nas-sample", "采样 " + when.toTimeString().slice(0, 8)));
+    const active = ["downloading", "queued", "paused", "error"].includes(task.status);
+    if (active) {
+      const speed = Number.isFinite(task.speed) && task.speed >= 0;
+      const fresh = currentSample(task);
+      const speedText = speed ? (fresh ? "" : "上次 ") + amount(task.speed) + "/s" : "速度未提供";
+      const eta = timeLeft(task);
+      stats.append(el("span", "nas-speed", speedText));
+      if (task.status === "downloading") {
+        const noSpeed = fresh && !stalled(task) && task.speed === 0 &&
+          Number.isFinite(task.zero_since) && task.zero_since > 0 && task.sampled_at > task.zero_since;
+        const text = noSpeed ? "零速 " + duration(task.sampled_at - task.zero_since) :
+          eta ? "预计剩余 " + eta : "剩余时间待估算";
+        stats.append(el("span", "nas-eta", text));
+      }
     }
+    if (active || Number.isFinite(task.downloaded) || Number.isFinite(task.total)) {
+      stats.append(el("span", "nas-size", "已下 " + amount(task.downloaded) + " / " + amount(task.total)));
+    }
+    if (active) {
+      const count = n => Number.isInteger(n) && n >= 0 ? n + " 人" : "未提供";
+      stats.append(el("span", "nas-seeds", "做种 " + count(task.seeds)),
+        el("span", "nas-peers", "连接 " + count(task.peers)));
+    }
+    const sampled = dateLabel(task.sampled_at, true);
+    if (sampled) stats.append(el("span", "nas-sample", "采样 " + sampled));
     return stats;
   }
 
@@ -210,6 +298,7 @@
   }
   const locks = new Map();
   const switchedHint = "已提交，请核对下载器状态。";
+  const deleteHint = "删除结果未知，请先核对下载器和文件。未自动重试。";
   let flow = null;
   // The editor is a sibling of the refreshed list. Polling never replaces its input or selection.
   function leaveEditor() {
@@ -222,7 +311,7 @@
     flow = null;
     editor.replaceChildren();
     editor.hidden = true;
-    list.hidden = false;
+    list.hidden = overview.hidden = false;
     if (panel.open) renderPanel();
   }
   panel.addEventListener("close", leaveEditor);
@@ -231,9 +320,10 @@
     if (flow.action === "delete") {
       const expired = Date.now() >= flow.until;
       const eligible = canDelete(current) && current.downloader === flow.engine &&
-        (current.status === "replaced") === flow.replaced;
+        (current.status === "replaced") === flow.replaced &&
+        (current.status === "delete_check") === flow.check;
       flow.confirm.disabled = !!(flow.busy || !flow.ticket || stale || expired || !eligible);
-      flow.reason.textContent = flow.busy ? "正在停止并删除，请勿重复操作。" :
+      flow.reason.textContent = flow.busy ? "正在处理，请勿重复操作。" :
         !eligible ? "任务状态已变化，请返回任务列表核对。" :
         stale ? "请刷新任务状态后再决定是否删除。" :
         !flow.ticket ? "正在核对关联文件…" :
@@ -257,22 +347,28 @@
     const card = el("div", "nas-delete-card");
     const confirm = button("primary nas-confirm nas-delete-confirm", "确认停止并删除", deleteTask);
     confirm.hidden = confirm.disabled = true;
-    const view = { action: "delete", id: task.id, engine: task.downloader, replaced: task.status === "replaced", confirm, back, reason };
+    const view = { action: "delete", id: task.id, engine: task.downloader, replaced: task.status === "replaced",
+      check: task.status === "delete_check", confirm, back, reason };
     flow = view;
     report("");
-    list.hidden = alertSummary.hidden = true;
+    list.hidden = overview.hidden = alertSummary.hidden = true;
     editor.hidden = false;
-    editor.replaceChildren(back, el("h3", "nas-editor-title", "停止并删除任务"), card, reason, confirm);
+    editor.replaceChildren(back, el("h3", "nas-editor-title", "核对下载任务"), card, reason, confirm);
     body.scrollTop = 0;
     syncFlow();
     back.focus();
     try {
       const data = await api("delete-preview", { id: view.id });
       if (flow !== view || !panel.open) return;
+      const action = data?.action === undefined ? "delete" : data.action;
+      if (!["delete", "cleanup", "forget"].includes(action)) throw new Error();
+      const forget = action === "forget";
+      const cleanup = action === "cleanup";
       const empty = data?.empty === true;
-      const name = empty ? "" : safe(data?.name, "", 512);
+      if (cleanup && empty) throw new Error();
+      const name = empty || forget ? "" : safe(data?.name, "", 512);
       const title = safe(data?.title, safe(task.title, "NAS 下载"));
-      const invalidTarget = !empty && (!name || name !== data.name || /[\\/]/.test(name) ||
+      const invalidTarget = !forget && !empty && (!name || name !== data.name || /[\\/]/.test(name) ||
         name === "." || name === ".." || typeof data.is_dir !== "boolean");
       if (data?.id !== view.id || data.downloader !== view.engine || invalidTarget ||
           !Number.isFinite(data.expires_at) || typeof data.confirmation !== "string" ||
@@ -284,17 +380,32 @@
       const field = (label, value) => details.append(el("dt", "", label), el("dd", "", value));
       field("下载任务", title);
       field("下载器", owner);
+      view.operation = action;
       view.empty = empty;
-      if (!empty) {
+      if (!forget && !empty) {
         field(data.is_dir ? "文件夹" : "文件", name);
+        if (Number.isSafeInteger(data.file_count) && data.file_count >= 0) field("文件数量", data.file_count + " 个");
         field("已下 / 总计", amount(data.downloaded) + " / " + amount(data.total));
-      } else {
-        editor.querySelector(".nas-editor-title").textContent = "停止并移除任务";
-        confirm.textContent = "确认停止并移除";
       }
+      const heading = editor.querySelector(".nas-editor-title");
       const target = data.is_dir ? "上方文件夹及其全部内容" : "上方文件";
-      const warning = empty ? "尚未生成文件，仅停止并移除这条任务。" :
-        "将停止并移除该下载任务，永久删除" + target + "。已下载的数据无法恢复。";
+      let warning;
+      if (forget) {
+        heading.textContent = "仅移除派中的记录";
+        confirm.textContent = "确认仅移除记录";
+        warning = "只移除派中的这条记录。下载器任务和本地文件都会保留。";
+      } else if (cleanup) {
+        heading.textContent = "清理残留文件";
+        confirm.textContent = "确认清理残留文件";
+        warning = "将永久删除已核实的" + target + "并移除派中的记录，文件无法恢复。不会操作下载器。";
+      } else if (empty) {
+        heading.textContent = "停止并移除任务";
+        confirm.textContent = "确认停止并移除";
+        warning = "尚未生成文件，仅停止并移除这条任务。";
+      } else {
+        heading.textContent = "停止并删除任务";
+        warning = "将停止并移除该下载任务，永久删除" + target + "。已下载的数据无法恢复。";
+      }
       card.append(details, el("p", "nas-delete-warning", warning));
       if (view.replaced) card.append(el("p", "nas-delete-scope", "只清理原任务，已换源的新任务不受影响。"));
       view.ticket = data.confirmation;
@@ -307,7 +418,7 @@
     } catch {
       if (flow !== view) return;
       leaveEditor();
-      report("无法核对关联文件，未执行删除。请刷新后核对任务。");
+      report("无法核对关联文件，未执行删除。请核对下载器和文件后重新预览。");
       refresh();
     }
   }
@@ -321,22 +432,25 @@
     view.busy = view.back.disabled = true;
     view.ticket = null;
     clearTimeout(view.timer);
-    locks.set(id, "正在停止并删除…");
+    locks.set(id, "正在处理，请勿重复操作。");
     syncFlow();
     let message;
     try {
       const result = await api("delete", { id, confirmation: ticket });
-      if (result?.deleted !== true || result.id !== id) throw new Error();
+      if (result?.deleted !== true || result.id !== id ||
+          (result.action ?? "delete") !== view.operation) throw new Error();
       for (const [key, item] of pending) if (item.task?.id === id) pending.delete(key);
       tasks = tasks.filter(t => t.id !== id);
       locks.delete(id);
-      message = view.empty ? "已停止并移除该任务，未删除文件。" : "已删除该任务和关联下载文件。";
+      message = view.operation === "forget" ? "已移除派中的记录，下载器和文件未变更。" :
+        view.operation === "cleanup" ? "已清理残留文件并移除记录。" :
+        view.empty ? "已停止并移除该任务，未删除文件。" : "已删除该任务和关联下载文件。";
     } catch (err) {
       if (err.rejected) {
         locks.delete(id);
         message = "删除未获确认，请核对任务和关联文件。";
       } else {
-        message = "删除结果未知，请先核对下载器和文件。未自动重试。";
+        message = deleteHint;
         locks.set(id, message);
       }
     } finally {
@@ -358,7 +472,7 @@
     const confirm = button("primary nas-confirm", replacing ? "确认换源下载" : "确认切到 Motrix", commit);
     flow = { id: task.id, source: task.source_rid, action, confirm, reason };
     report("");
-    list.hidden = true;
+    list.hidden = overview.hidden = true;
     alertSummary.hidden = true;
     editor.hidden = false;
     const headline = replacing ? "换源" : "切到 Motrix";
@@ -549,17 +663,33 @@
     }
   }
 
+  function attention(task) {
+    return stalled(task) || (task.auto_source && ["exhausted", "failed"].includes(task.auto_status) &&
+      ["queued", "downloading", "paused", "error"].includes(task.status));
+  }
+  function needsReview(task) {
+    return attention(task) || ["unknown", "error", "delete_check"].includes(task.status) ||
+      ["failed", "partial", "unknown"].includes(libraryState(task)) ||
+      (task.status === "complete" && !completed(task) && /待核对/.test(taskLabel(task)));
+  }
+  const rowIds = new WeakMap();
   function taskRow(task) {
-    const row = el("li", "nas-task" + (stalled(task) ? " nas-stalled" : ""));
-    const meta = el("div", "row-sub");
-    const desc = task.status === "unknown" ? "请到下载器核对，避免重复提交。" : safe(task.message);
-    const tone = task.status === "published" || task.status === "complete" ? "ok" :
-      ["error", "unknown", "delete_check"].includes(task.status) ? "warn" : "blue";
-    const progress = percent(task);
-    meta.append(el("span", "badge " + tone, statusName(task.status)), el("span", "", engineName(task.downloader)));
+    const done = completed(task);
+    const review = needsReview(task);
+    const row = el("li", "nas-task" + (stalled(task) ? " nas-stalled" : "") +
+      (done ? " nas-done" : review ? " nas-review" : ""));
+    rowIds.set(row, task.id);
+    const meta = el("div", "row-sub nas-task-meta");
+    const tone = done ? "ok" : review ? "warn" : "blue";
+    const kindLabel = task.kind === "tv" ? "剧集" : task.kind === "movie" ? "电影" : "";
+    const source = [engineName(task.downloader), kindLabel].filter(Boolean).join(" · ");
+    meta.append(el("span", "badge " + tone, taskLabel(task)), el("span", "", source));
     if (stalled(task)) meta.append(el("span", "nas-stall-label", stallLabel(task)));
-    row.append(el("div", "row-title", safe(task.title, "NAS 下载")), meta);
-    if (["downloading", "paused", "queued"].includes(task.status) && progress != null) {
+    const created = dateLabel(task.created_at);
+    if (created) meta.append(el("span", "nas-created num", "创建 " + created));
+    row.append(meta, el("h3", "row-title", safe(task.title, "NAS 下载")));
+    const progress = percent(task);
+    if (progress != null) {
       const bar = el("progress", "task-progress");
       bar.setAttribute("aria-label", "下载进度");
       bar.max = 100;
@@ -568,20 +698,38 @@
       line.append(bar, el("span", "num", progress.toFixed(2) + "%"));
       row.append(line);
     }
-    if (["downloading", "queued", "paused", "error"].includes(task.status)) row.append(metrics(task));
+    const stats = metrics(task);
+    if (stats.childElementCount) row.append(stats);
+    const desc = task.status === "unknown" ? "请到下载器核对，避免重复提交。" : safe(task.message);
     const detail = task.status === "replaced" ? desc || "原任务保留，不再交接入库。" : desc;
     if (detail && task.status !== "published") row.append(el("p", "nas-detail", detail));
-    if (task.auto_source) {
-      row.append(el("p","nas-detail pi-auto-state",safe(task.auto_message) || (task.auto_status==="watching"?"自动换源 · 剩余 "+(task.auto_remaining||0)+" 个候选":"自动换源已停止")));
+    const library = libraryState(task);
+    if (library) {
+      const checkedAt = dateLabel(task.library_checked_at, true);
+      const parts = [library === "imported" ? "" : labels.published, safe(task.library_message),
+        checkedAt ? "核验 " + checkedAt : ""].filter(Boolean);
+      if (parts.length) row.append(el("p", "nas-detail nas-library", parts.join(" · ")));
     }
-    if (deleting(task)) return row;
+    if (task.auto_source) {
+      const remaining = Number.isInteger(task.auto_remaining) && task.auto_remaining >= 0 ? task.auto_remaining : null;
+      const watching = task.auto_status === "watching";
+      const description = safe(task.auto_message, watching ? "自动换源" : "自动换源已停止");
+      const suffix = watching && remaining != null ? " · 剩余 " + remaining + " 个候选" : "";
+      row.append(el("p", "nas-detail pi-auto-state", description + suffix));
+    }
+    if (task.status === "deleting") return row;
     if (locks.has(task.id)) {
       row.append(el("p", "nas-detail", locks.get(task.id)));
     } else if (!stale) {
       const actions = el("div", "nas-changes");
-      if (task.status !== "replaced" && task.can_switch === true && installed.includes("motrix")) actions.append(button("secondary btn-sm nas-switch", "切到 Motrix", () => edit(task, "switch")));
-      if (task.status !== "replaced" && task.can_replace === true) actions.append(button("ghost btn-sm nas-replace", "换源", () => edit(task, "replace")));
-      if (canDelete(task)) actions.append(button("text-link nas-delete", "停止并删除", () => previewDelete(task)));
+      const changeable = !deleting(task) && task.status !== "replaced";
+      if (changeable && task.can_switch === true && installed.includes("motrix")) actions.append(button("secondary btn-sm nas-switch", "切到 Motrix", () => edit(task, "switch")));
+      if (changeable && task.can_replace === true) actions.append(button("ghost btn-sm nas-replace", "换源", () => edit(task, "replace")));
+      if (canDelete(task)) {
+        const caption = task.status === "delete_check" ? "重新核对并清理" :
+          task.status === "replaced" ? "清理原任务" : "停止并删除";
+        actions.append(button("text-link nas-delete", caption, () => previewDelete(task)));
+      }
       if (actions.childElementCount) row.append(actions);
     }
     return row;
@@ -594,26 +742,50 @@
     }
     warning.textContent = stale ? "暂时无法更新任务状态，请稍后刷新。" : "";
     warning.hidden = !stale;
-    const blocked = tasks.filter(t=>stalled(t) || (t.auto_source && !deleting(t) && ["exhausted","failed"].includes(t.auto_status) && ["queued","downloading","paused","error"].includes(t.status)));
-    const summary = blocked.length ? blocked.length + " 个任务需要检查，请查看速度或换源状态。" : "";
+    const blocked = tasks.filter(needsReview);
+    const summary = blocked.length ? "有 " + blocked.length + " 个任务需要核对，已排在最前。" : "";
     if (alertSummary.textContent !== summary) alertSummary.textContent = summary;
     alertSummary.hidden = !blocked.length || !!flow;
     if (flow) {
       syncFlow();
       return;
     }
-    list.replaceChildren(...blocked.map(taskRow), ...tasks.filter(t => !blocked.includes(t)).map(taskRow));
-    if (!tasks.length) list.append(el("li", "empty-row", stale ? "未获取到任务" : !ready ? "正在读取任务…" : "暂无任务。在搜片结果或想看列表中点「下载到 NAS」。"));
+    const done = tasks.filter(completed);
+    const other = tasks.filter(task => !completed(task) && !needsReview(task));
+    const shown = [...blocked, ...other, ...(showCompleted.checked ? done : [])];
+    finishedCount.textContent = String(done.length);
+    const transferring = tasks.filter(t => t.status === "downloading");
+    const speeds = transferring.filter(t => currentSample(t) && Number.isFinite(t.speed) && t.speed >= 0);
+    const totalSpeed = speeds.reduce((sum,t) => sum + t.speed, 0);
+    counters.replaceChildren(el("span", "", "下载中 " + transferring.length));
+    if (speeds.length === transferring.length && speeds.length) {
+      counters.append(el("span", "nas-total-speed", amount(totalSpeed) + "/s"));
+    }
+    const focus = document.activeElement;
+    const focusedRow = focus?.closest(".nas-task");
+    const control = ["nas-switch", "nas-replace", "nas-delete"].find(cls => focus?.classList.contains(cls));
+    const cards = shown.map(taskRow);
+    list.replaceChildren(...cards);
+    if (focusedRow && control) {
+      const item = cards.find(card => rowIds.get(card) === rowIds.get(focusedRow));
+      (item?.querySelector("." + control) || showCompleted).focus({preventScroll:true});
+    }
+    if (!cards.length) {
+      const empty = stale ? "未获取到任务" : !ready ? "正在读取任务…" :
+        done.length ? "暂无进行中的任务。勾选「显示已完成」查看 " + done.length + " 条记录。" :
+        "暂无任务。在搜片结果或想看列表中点「下载到 NAS」。";
+      list.append(el("li", "empty-row", empty));
+    }
   }
   function render() {
     const n = tasks.filter(t => running.has(t.status)).length;
     count.textContent = n ? "NAS 任务 " + n : "NAS 任务";
-    const blocked = tasks.filter(t=>stalled(t) || (t.auto_source && !deleting(t) && ["exhausted","failed"].includes(t.auto_status) && ["queued","downloading","paused","error"].includes(t.status)));
+    const blocked = tasks.filter(attention);
     alertCount.hidden = !blocked.length;
     alertCount.textContent = blocked.length ? "停滞 " + blocked.length : "";
     topButton.classList.toggle("nas-attention", !!blocked.length);
     if (!stale) showStalls(blocked);
-    dot.className = "status-dot " + (stale || blocked.length || tasks.some(t => ["error", "unknown", "delete_check"].includes(t.status)) ? "warn" : n ? "blue" : "");
+    dot.className = "status-dot " + (stale || tasks.some(needsReview) ? "warn" : n ? "blue" : "");
     if (panel.open) renderPanel();
     paintButtons();
   }
@@ -640,6 +812,10 @@
       ready = data.ready;
       tasks = data.tasks.filter(t => t && t.id != null);
       const byId = new Map(tasks.map(t => [t.id, t]));
+      for (const [id, message] of locks) {
+        // Only a fresh server snapshot can authorize another preview. Never replay a receipt.
+        if (message === deleteHint && (!byId.has(id) || canDelete(byId.get(id)))) locks.delete(id);
+      }
       for (const t of tasks) if (t.status === "replaced" && locks.get(t.id) === switchedHint) locks.delete(t.id);
       for (const item of pending.values()) {
         if (item.task && byId.has(item.task.id)) item.task = byId.get(item.task.id);
@@ -935,7 +1111,7 @@
     const busy = !!item?.busy;
     let text = "下载到 NAS";
     if (busy) text = "提交中…";
-    else if (item) text = task?.status === "published" ? "已交接" : statusName(task?.status);
+    else if (item) text = task?.status === "published" ? (libraryState(task) ? taskLabel(task) : "已交接") : statusName(task?.status);
     btn.disabled = busy || !keys.length;
     btn.classList.toggle("nas-sent", !!item && !busy);
     btn.title = item ? "查看 NAS 任务" : engineName(downloader) + " · " + (category === "tv" ? "剧集仅下载" : "电影放入待入库目录");

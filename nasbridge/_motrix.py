@@ -378,11 +378,14 @@ def _path_key(path):
     return unicodedata.normalize("NFC", str(path)).casefold().rstrip("/") + "/"
 
 
-def _exclusive(tasks, owners, digest, disk):
+def _exclusive(tasks, owners, digest, disk, *, directory=None):
     check(isinstance(tasks, list), _OWNERSHIP)
     seen = set()
     gids = {task["engineTaskId"] for task in owners.values()}
     targets = [] if disk is None else [_path_key(disk), _path_key(str(disk) + ".aria2")]
+    if directory and re.fullmatch(r"retry-[a-f0-9]{32}", directory.name):
+        # A dedicated root is removed even for an empty metadata task.
+        targets.append(_path_key(directory))
     for peer in tasks:
         check(isinstance(peer, dict), _OWNERSHIP)
         key = peer.get("id")
@@ -589,7 +592,7 @@ class Motrix(Downloader):
         else:
             rows = await self._rpc("query", "getTaskFiles", task["id"])
             disk, multi, files = _manifest(task, instance, self.root, rows)
-        _exclusive(await self._rpc("query", "listTasks"), owners, digest, disk)
+        _exclusive(await self._rpc("query", "listTasks"), owners, digest, disk, directory=self.root)
         return {
             "name": disk.name if disk else "尚未生成文件",
             "is_dir": multi,
@@ -598,6 +601,29 @@ class Motrix(Downloader):
             "files": files,
             "empty": empty,
         }
+
+    async def recovery_info(self, task_id, digest, saved, total):
+        """Never reissue removeTask when the confirmed payload has disappeared."""
+        check(_TASK_ID.fullmatch(task_id) and re.fullmatch("[a-f0-9]{40}", digest), _OWNERSHIP)
+        tasks = await self._rpc("query", "listTasks")
+        check(isinstance(tasks, list) and all(isinstance(t, dict) for t in tasks), _OWNERSHIP)
+        key = saved["key"] if saved else task_id
+        active = [t for t in tasks if t.get("status") != "removed"]
+        if any(t.get("id") == key for t in active):
+            return await self.deletion_info(task_id, digest)
+        current = await self._task_detail(key)
+        check(current is None or current.get("status") == "removed", _OWNERSHIP)
+        owners = {}
+        for task in active:
+            if task.get("id") == task_id:
+                check(saved and key != task_id and _magnet_metadata_snapshot(task), _OWNERSHIP)
+                _identity(task, digest, self.root)
+                owners[task_id] = task
+            else:
+                check(_bt_info_hash(task) != digest, _OWNERSHIP)
+        disk = self.root / saved["name"] if saved and not saved["empty"] else None
+        _exclusive(tasks, owners, digest, disk, directory=self.root)
+        return {**saved, "status": "absent"} if saved else None
 
     async def delete_owned(self, task_id, digest, expected):
         """Remove one engine record only. Jobs owns the separately verified files."""
@@ -614,8 +640,10 @@ class Motrix(Downloader):
                 "command", "removeTask", {"taskId": key, "deleteWithFiles": False}
             )
             check(mapping(result).get("ok") is True)
-            remaining = await self._task_detail(key)
-            check(remaining is None or remaining.get("status") == "removed")
+            # The task must be gone from both endpoints and no new owner
+            # may have claimed its location while the command was pending.
+            remaining = await self.recovery_info(task_id, digest, current, None)
+            check(remaining and remaining["status"] == "absent")
         except Exception:  # noqa: BLE001 - redact adapter errors and never replay writes
             raise Uncertain(
                 "Motrix 未确认该任务已移除，保留下载文件，请到面板核对"

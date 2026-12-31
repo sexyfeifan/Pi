@@ -122,6 +122,28 @@ class DeleteMotrix(unittest.IsolatedAsyncioTestCase):
         await self.remove()
         self.assert_single()
 
+    async def test_other_owner_appearing_after_remove_blocks_file_cleanup(self):
+        def add_peer_after_command():
+            if self.commands:
+                self.rows["late"] = {"id": "late", "status": "paused", "diskPath": OUTPUT}
+
+        self.mutate_before_listing = add_peer_after_command
+        with self.assertRaises(Uncertain):
+            await self.remove()
+        self.assert_single()
+        self.assertEqual(list(self.rows), ["late"])
+
+    async def test_empty_metadata_rejects_a_shared_retry_root(self):
+        self.client.root /= "retry-" + "a" * 32
+        directory = str(self.client.root)
+        task = self.rows[TASK] = metadata()
+        task.update(saveDir=directory, finalPath=directory)
+        self.assertTrue((await self.preview())["empty"])
+        self.rows["other"] = {"id": "other", "status": "queued", "saveDir": directory}
+        with self.assertRaises(AdapterError):
+            await self.preview()
+        self.assertFalse(self.commands)
+
     async def test_single_file_has_one_exact_basename(self):
         task = self.rows[TASK]
         name = "Example.mkv"
@@ -185,6 +207,33 @@ class DeleteMotrix(unittest.IsolatedAsyncioTestCase):
         await self.remove(expected)
         self.assert_single("child")
         self.assertEqual(list(self.rows), [TASK])
+
+    async def test_recover_adopted_payload_does_not_remove_the_parent_or_another_child(self):
+        self.adopt()
+        saved = await self.preview()
+        self.assertEqual(await self.client.recovery_info(TASK, DIGEST, saved, 1000), saved)
+        original = self.rows.pop("child")
+        self.assertEqual(
+            await self.client.recovery_info(TASK, DIGEST, saved, 1000),
+            dict(saved, status="absent"),
+        )
+        self.rows["new"] = dict(original, id="new")
+        with self.assertRaises(AdapterError):
+            await self.client.recovery_info(TASK, DIGEST, saved, 1000)
+        self.rows["new"] = {"id": "new", "status": "paused", "diskPath": OUTPUT}
+        with self.assertRaises(AdapterError):
+            await self.client.recovery_info(TASK, DIGEST, saved, 1000)
+        self.assertFalse(self.commands)
+
+    async def test_recover_absent_record_cannot_claim_unverified_files(self):
+        self.rows.clear()
+        self.assertIsNone(await self.client.recovery_info(TASK, DIGEST, None, None))
+        self.rows[TASK] = dict(payload(), status="removed")
+        self.assertEqual(
+            await self.client.recovery_info(TASK, DIGEST, info(), 1000),
+            dict(info(), status="absent"),
+        )
+        self.assertFalse(self.commands)
 
     async def test_ambiguous_adoption_or_renamed_child_is_rejected(self):
         self.adopt()

@@ -5,6 +5,8 @@ import re
 import unicodedata
 from urllib.parse import quote
 
+import httpx
+
 from ._download import (
     AdapterError,
     Conflict,
@@ -189,7 +191,7 @@ def _deletion_files(task, disk, count, total):
     return True, sorted(str(p.relative_to(disk)) for p in paths)
 
 
-def _resource_files(payload, record, digest):
+def _resource_files(payload, record, digest, *, sizes=None):
     """Resolve BT metadata, never infer membership from a disk directory."""
     listing = _mapping(payload.get("list"))
     roots = listing.get("resources")
@@ -243,6 +245,8 @@ def _resource_files(payload, record, digest):
         if not node.get("is_dir"):
             check(not children and _count(node.get("file_count", 1)) == 1, _OWNERSHIP)
             paths.append("/".join(parts[1:]) if parents else name)
+            if sizes is not None:
+                sizes[paths[-1]] = size
             return 1, size
         check(isinstance(children, list) and children, _OWNERSHIP)
         files = total = 0
@@ -704,6 +708,8 @@ class Thunder(Downloader):
 
     async def _check_listing(self, record, digest, *, removed=False):
         disk = self.root / record["name"]
+        if re.fullmatch(r"retry-[a-f0-9]{32}", self.root.name):
+            disk = self.root
         found = False
         async for row in self._tasks():
             check(_valid_id(row.get("id")), _OWNERSHIP)
@@ -751,6 +757,72 @@ class Thunder(Downloader):
         except Exception:  # noqa: BLE001 - redact adapter errors and never replay writes
             raise AdapterError("未能核对迅雷任务，未移除") from None
 
+    async def _assert_absent(self, task_id):
+        remaining = await self._api(
+            "GET",
+            "/drive/v1/tasks/" + quote(task_id, safe=""),
+            params={"space": self.space},
+            missing_ok=True,
+        )
+        check(remaining == {} or remaining == {"task": None}, _OWNERSHIP)
+
+    async def recovery_info(self, task_id, digest, saved, total):
+        """Read-only. An absent ID must not turn a retry into a second delete."""
+        check(_valid_id(task_id) and re.fullmatch("[a-f0-9]{40}", digest), _OWNERSHIP)
+        await self._device()
+        tasks = [task async for task in self._tasks()]
+        check(all(_valid_id(t.get("id")) for t in tasks), _OWNERSHIP)
+        if any(str(t["id"]) == task_id for t in tasks):
+            return await self.deletion_info(task_id, digest)
+        await self._assert_absent(task_id)
+        for other in tasks:
+            for fields in (other, _mapping(other.get("params"))):
+                check(
+                    str(fields.get("info_hash", "")).lower() != digest
+                    and digest not in magnet_ids(fields.get("url")),
+                    _BUSY,
+                )
+        if saved:
+            check(saved["key"] == task_id, _OWNERSHIP)
+            record = dict(saved)
+        else:
+            # Historical delete_check rows did not store a manifest. Resolve
+            # the exact BT info hash without creating or controlling a task.
+            if type(total) is not int or not 0 < total < 2**63:
+                return None
+            try:
+                parsed = await self._api(
+                    "POST",
+                    "/drive/v1/resource/list",
+                    body={"page_size": 2000, "urls": "magnet:?xt=urn:btih:" + digest},
+                )
+            except (AdapterError, httpx.HTTPError):
+                # Both the ID and listing are absent. The user can hide
+                # the stale record, but no files can be attributed to it.
+                return None
+            roots = _mapping(parsed.get("list")).get("resources")
+            if not roots:
+                return None
+            check(isinstance(roots, list) and len(roots) == 1, _OWNERSHIP)
+            root = _mapping(roots[0])
+            count = _count(root.get("file_count"))
+            check(count and count <= 2048, _OWNERSHIP)
+            record = {
+                "name": root.get("name"),
+                "key": task_id,
+                "count": count,
+                "total": total,
+                "empty": False,
+                "sizes": {},
+            }
+            record["is_dir"], record["files"] = _resource_files(parsed, record, digest, sizes=record["sizes"])
+        disk = self.root / record["name"]
+        if re.fullmatch(r"retry-[a-f0-9]{32}", self.root.name):
+            disk = self.root
+        for other in tasks:
+            _exclusive_path(other, disk)
+        return {**record, "status": "absent"}
+
     async def delete_owned(self, task_id, digest, expected):
         """Remove the single record only. Never ask Thunder to delete its files."""
         record = await self.deletion_info(task_id, digest)
@@ -770,14 +842,8 @@ class Thunder(Downloader):
                 body={},
             )
             check(reply.get("ok") is not False)
-            remaining = await self._api(
-                "GET",
-                "/drive/v1/tasks/" + quote(task_id, safe=""),
-                params={"space": self.space},
-                missing_ok=True,
-            )
+            await self._assert_absent(task_id)
             await self._check_listing(record, digest, removed=True)
-            check(remaining == {} or remaining == {"task": None})
         except Exception:  # noqa: BLE001 - redact adapter errors and never replay writes
             raise Uncertain(
                 "迅雷未确认该任务已移除，保留下载文件，请到面板核对"

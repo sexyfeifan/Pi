@@ -375,6 +375,40 @@ class WebAppTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('internal', offline.text)
         self.assertFalse(self.jobs.orders or self.jobs.actions)
 
+    async def test_status_snapshot_is_only_consulted_on_authenticated_read(self):
+        with patch.object(webapp.library_status, "annotate") as decorate:
+            self.assertEqual((await self.client.get(TASKS)).status_code, 403)
+            decorate.assert_not_called()
+            self.assertEqual((await self.client.get(TASKS, headers=GET)).status_code, 200)
+            decorate.assert_called_once_with([])
+
+    async def test_lucky_https_requires_exact_peer_port_and_authenticated_origin(self):
+        host = "pi.example.org:8443"
+        edge = "https://" + host
+        self.enterContext(patch.multiple(webapp, PROXY_MODE="lucky", EDGE_HOST=host, EDGE_ORIGIN=edge))
+        header = {"X-Forwarded-Proto": "https", "Origin": edge, **GET}
+        peer = httpx.ASGITransport(app=self.app, client=(webapp.EDGE_PEER, 42000))
+        pw = "local-test-password"
+        self.assertEqual((await self.client.post("/api/cue/remote-access", headers=POST,
+                         json={"enabled": True, "password": pw})).status_code, 200)
+        async with httpx.AsyncClient(transport=peer, base_url=edge, headers=header) as c:
+            self.assertEqual((await c.get("/")).status_code, 401)
+            self.assertEqual((await c.get(TASKS)).status_code, 401)
+            self.assertEqual((await c.get("/", headers={"Host": "pi.example.org"})).status_code, 403)
+            self.assertEqual((await c.get("/", headers={"X-Forwarded-Proto": ""})).status_code, 403)
+            response = await c.post("/api/auth/login", json={"password": pw})
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("Secure", response.headers["set-cookie"])
+            self.assertIn("HttpOnly", response.headers["set-cookie"])
+            self.assertTrue((await c.get("/api/cue/state")).json()["is_external_request"])
+            self.assertEqual((await c.get(TASKS)).status_code, 200)
+            for h in ({"Origin": "https://pi.example.org"}, {"X-Cue-Request": ""},
+                      {"X-Forwarded-Proto": "http"}, {"Sec-Fetch-Site": "cross-site"}):
+                self.assertEqual((await c.post(DOWNLOAD, headers=h, json={})).status_code, 403)
+            self.assertEqual((await c.post("/api/auth/logout", json={})).status_code, 200)
+            self.assertEqual((await c.get(TASKS)).status_code, 401)
+        self.assertFalse(self.jobs.orders or self.jobs.actions)
+
     async def test_public_route_requires_tunnel_and_password(self):
         edge = 'https://' + webapp.EDGE_HOST
         h = {'X-Forwarded-Proto':'https', 'CF-Ray':'simulated', 'CF-Connecting-IP':'203.0.113.80',

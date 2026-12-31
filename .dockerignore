@@ -11,3 +11,6 @@
 **/__pycache__
 **/*.pyc
 **/*latest.json
+
+**/library-status.json
+**/.pi-status-*

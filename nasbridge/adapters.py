@@ -63,6 +63,8 @@ async def _call(kind: str, operation: str, *args, directory=None, subdir=None):
                 client.root = path_of(directory)
             if operation == "deletion_info":
                 return await client.deletion_info(*args)
+            if operation == "recovery_info":
+                return await client.recovery_info(*args)
             if operation == "pause_owned":
                 return await _pause_owned(client, *args)
             if operation == "delete_owned":
@@ -109,6 +111,12 @@ async def poll(kind: str, remote_id: str, *, directory: str | None = None) -> di
 
 async def deletion_info(kind, remote_id, digest, *, directory=None):
     return await _call(kind, "deletion_info", remote_id, digest, directory=directory)
+
+
+async def recovery_info(kind, remote_id, digest, saved, total, *, directory=None):
+    return await _call(
+        kind, "recovery_info", remote_id, digest, saved, total, directory=directory
+    )
 
 
 async def pause_owned(kind, remote_id, digest, downloaded, total, *, directory=None):
@@ -209,7 +217,8 @@ async def check_peer(kind, info, *, directory=None):
     check(configured == origin / "Cue", "下载目录已变更，无法安全清理")
     root = path_of(directory) if directory else configured
     check(root.is_relative_to(configured) or (kind == "motrix" and root == origin))
-    if info["empty"]:
+    dedicated = re.fullmatch("retry-[a-f0-9]{32}", root.name)
+    if info["empty"] and not dedicated:
         return
     peer = "motrix" if kind == "thunder" else "thunder"
     if peer not in enabled_engines():
@@ -217,4 +226,6 @@ async def check_peer(kind, info, *, directory=None):
     target = (
         roots[peer] / root.relative_to(origin) / path_of(info["name"], absolute=False)
     )
+    if dedicated:
+        target = target.parent
     await _call(peer, "check_claims", target)
