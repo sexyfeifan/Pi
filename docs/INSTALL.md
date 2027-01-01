@@ -83,13 +83,27 @@ volumes:
 - 远程访问前先在本机设置外网访问密码。仅向受信任的反向代理开放服务端口，下载器面板保持内网访问。设置 `PI_PUBLIC_HOST` 为完整的外网主机名及非标准端口，`PI_PROXY_PEER` 为派实际看到的代理 IP。代理须保留 Host 并覆盖 `X-Forwarded-Proto` 为真实协议，只允许 HTTPS。派会核对代理地址、请求来源、登录状态。
 - `PI_PROXY_MODE=cloudflare` 为默认值，要求代理传递真实的 `CF-Ray` 和 `CF-Connecting-IP`。使用 Lucky 终止 TLS 时，改为 `PI_PROXY_MODE=lucky`，例如 `PI_PUBLIC_HOST=pi.example.org:8443`，把此域名单独转发到派的内网 HTTP 地址。不要透传用户提供的代理头。用无痕窗口检查登录页，未登录请求 `/api/nas/tasks` 必须返回 401。
 - `TMDB_READ_TOKEN` 可选，用于已确认影片的 TMDB 评分。未配置时仍可读取可用的豆瓣、IMDb 信息。妥善保管 `.env`，不要分享完整的 Compose 展开结果、令牌、数据库或未脱敏日志。
-- 默认镜像为 `sexyfeifan/pi:latest`。要在本地构建，可在完整源码目录执行 `docker build -t pi:local .`，再将 `.env` 的 `PI_IMAGE` 设为 `pi:local`。
+- 默认镜像为 `sexyfeifan/pi:latest`。需要运行当前检出的源码时，请按下节构建本地镜像。
+
+### 用当前源码构建 Pi
+
+在完整源码目录执行：
+
+```sh
+docker build -t pi:local .
+```
+
+首次安装按上文示例创建 `.env`，再将 `PI_IMAGE` 设为 `pi:local`，并选择 `PI_MODE`。已有安装直接编辑原 `.env`。运行 `./install.sh --check` 核对组合，然后用 `./install.sh` 启动。使用本地镜像时，更新 Pi 先重新构建该镜像，再运行安装脚本。下面的镜像拉取步骤适用于发布镜像。
 
 ## 5. 切换模式和维护
 
 切换前先检查下载任务，在可中断时执行 `docker compose down`。保留原 `.env` 的其他设置，修改 `PI_MODE` 后运行 `./install.sh --check` 和 `./install.sh`。切换模式保留命名卷，停用的下载器不会继续处理任务。
 
 更新镜像时先备份 `.env`、数据库、密钥、下载器状态和媒体卷，再执行 `docker compose pull` 和 `./install.sh`。检查状态可用 `docker compose ps`。卸载容器可用 `docker compose down`。请保留命名卷，附加 `--volumes` 会删除这些卷及其中的数据。
+
+## 可选安装与接入 MovieClaw
+
+Pi 的四种安装组合都可独立使用。选择任意下载器组合后，若希望自动整理电影，请按[安装与接入 MovieClaw](MOVIECLAW.md)安装官方镜像、配置共同的宿主机挂载，并在 MovieClaw 新建指向专用 `ready` 目录的规则。派的交接以电影硬链接为基础，MovieClaw 负责识别、刮削及整理入库。
 
 ## MovieClaw 入库核验
 

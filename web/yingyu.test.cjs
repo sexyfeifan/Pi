@@ -276,20 +276,20 @@ const profile = {
   bound: true, status: "ready", watched: 73, rated: 62, matched: 60, preferences: ["喜剧", "悬疑"],
   updated_at: 1766937600, imported: 0
 };
-const cover = "/api/yingyu/poster/" + "c".repeat(32);
+const douban = "https://img3.doubanio.com/view/photo/s_ratio_poster/public/p123456.webp";
 const entries = [
   { id: "f1", title: "旧日", year: 1988, poster: local, kind: "movie", genres: ["剧情"], regions: ["法国"], rating: 9.1, score: 71.2, reason: "常看剧情片" },
   { id: "t1", title: "昨夜", year: 2022, poster: null, kind: "tv", genres: ["喜剧", "悬疑"], regions: ["日本"], rating: null, score: 88, reason: "偏爱悬疑" },
-  { id: "123456", title: "演示 & 电影", year: 2011, poster: cover, kind: "movie", genres: ["喜剧"], regions: ["中国大陆", "日本"], rating: 8.6, score: 96, reason: "喜欢日式喜剧" },
-  { id: "f3", title: "小城", year: 2019, poster: "https://photos.invalid/view/photo/a/p1.webp", kind: "movie", genres: ["喜剧"], regions: ["日本"], rating: 7.9, score: 77 },
+  { id: "123456", title: "演示 & 电影", year: 2011, poster: douban, kind: "movie", genres: ["喜剧"], regions: ["中国大陆", "日本"], rating: 8.6, score: 96, reason: "喜欢日式喜剧" },
+  { id: "f3", title: "小城", year: 2019, poster: "https://img3.doubanio.com.fake.test/view/photo/a/p1.webp", kind: "movie", genres: ["喜剧"], regions: ["日本"], rating: 7.9, score: 77 },
 ];
 const wallData = { profile, items: [...entries, entries[0], { ...entries[2], id: "duplicate" }] };
 const filmData = {
   id: "123456", title: "演示 & 电影", original_title: "An Original Title", kind: "movie", year: 2011,
   poster: local, regions: ["日本"], genres: ["喜剧"], overview: "演示影片的简介。", directors: ["导演甲"], cast: ["演员甲", "演员乙"],
   ratings: [{ source: "豆瓣", value: 8.7, votes: 12600 }, { source: "IMDb", value: 7, via: "Cinemeta" }],
-  links: [{source: "豆瓣", url: "https://catalog.invalid/subject/123456/"},
-    {source: "IMDb", url: "https://credits.invalid/title/tt7654321/"}, {source: "TMDB", url: "https://scores.invalid/movie/456"}]
+  links: [{source: "豆瓣", url: "https://movie.douban.com/subject/123456/"},
+    {source: "IMDb", url: "https://www.imdb.com/title/tt7654321/"}, {source: "TMDB", url: "https://www.themoviedb.org/movie/456"}]
 };
 const pickFacet = (w, $, selector, value) => {
   const select = $(".yy-facets " + selector);
@@ -305,11 +305,12 @@ for (const width of [320, 390, 1280]) test("Wall filters, film details, explicit
   assert.match($(".yy-profile").textContent, /喜剧 · 悬疑/);
   assert.match($(".yy-profile").textContent, /已看 73/);
   assert.equal(all(".yy-card").length, 4);
-  assert.equal($(".yy-name").textContent, "演示 & 电影");
-  assert.equal($(".yy-rating").textContent, "★ 8.6");
-  assert.match($(".yy-reason").textContent, /契合度 96 · 喜欢日式喜剧/);
-  assert.equal($(".yy-card img").getAttribute("referrerpolicy"), "no-referrer");
-  assert.deepEqual(all(".yy-grid img").map(img => img.getAttribute("src")), [cover, local]);
+  $(".yy-modes button:first-child").click();
+  const featured = all(".yy-card").find(card => card.querySelector(".yy-name").textContent === filmData.title);
+  assert.equal(featured.querySelector(".yy-rating").textContent, "★ 8.6");
+  assert.match(featured.querySelector(".yy-reason").textContent, /契合度 96 · 喜欢日式喜剧/);
+  assert.equal(featured.querySelector("img").getAttribute("referrerpolicy"), "no-referrer");
+  assert.deepEqual(new Set(all(".yy-grid img").map(img => img.getAttribute("src"))), new Set([douban, local]));
   assert.doesNotMatch(JSON.stringify(w.sessionStorage), /日式喜剧|喜剧|偏爱悬疑/);
   pickFacet(w, $, ".yy-region", "日本");
   assert.equal(all(".yy-card").length, 3);
@@ -337,7 +338,7 @@ for (const width of [320, 390, 1280]) test("Wall filters, film details, explicit
   assert.match($(".yy-description").textContent, /演示影片的简介。.*导演甲.*演员甲、演员乙/);
   assert.deepEqual(all(".yy-score strong").map(el => el.textContent), ["8.7 / 10", "暂无", "7.0 / 10"]);
   assert.match($(".yy-scores").textContent, /12,600 人评分.*来自 Cinemeta/);
-  assert.equal($("a.yy-score"), null);
+  assert.equal(all("a.yy-score[rel='noopener noreferrer'][target='_blank']").length, 3);
   assert.ok(!calls.some(c => c.url.startsWith("/api/search?")));
   $(".yy-detail-scroll").scrollTop = 89;
   $(".yy-detail-search").click();
@@ -421,14 +422,14 @@ test("Detail fallback keeps a known rating and manual search, with explicit retr
       original_title: "https://example.invalid/never-use", poster: "//example.invalid/poster",
       ratings: [{source:"豆瓣", value: 23}, {source:"TMDB", value: "9.5"}, {source:"IMDb", value: 0}],
       links: [
-        {source:"豆瓣", url:"https://catalog.invalid/subject/123456/?unsafe=1"},
-        {source:"TMDB", url:"https://film.invalid/movie/22"},
+        {source:"豆瓣", url:"https://movie.douban.com/subject/123456/?unsafe=1"},
+        {source:"TMDB", url:"https://www.themoviedb.org.evil.invalid/movie/22"},
         {source:"IMDb", url:"javascript:alert(1)"}
       ]
     });
   });
   await openWall();
-  $(".yy-name").click();
+  all(".yy-name").find(name => name.textContent === filmData.title).click();
   await tick();
   assert.match($(".yy-film-status").textContent, /重试/);
   assert.doesNotMatch($(".yy-detail").textContent, /raw-upstream-error/);
@@ -439,7 +440,7 @@ test("Detail fallback keeps a known rating and manual search, with explicit retr
   assert.equal(tries, 2);
   assert.equal($(".yy-detail a, .yy-detail script, .yy-description img, .yy-detail .yy-original"), null);
   assert.match($(".yy-description").textContent, /<script>text<\/script>/);
-  assert.equal($(".yy-detail img").getAttribute("src"), cover);
+  assert.equal($(".yy-detail img").getAttribute("src"), douban);
   $(".yy-detail img").dispatchEvent(new w.Event("error"));
   assert.equal($(".yy-detail img"), null);
   assert.equal($(".yy-detail .yy-fallback").textContent, "演示 & 电影");
@@ -525,16 +526,16 @@ test("Unrated profiles use random nonrepeating batches and do not show scores or
 
 test("Manual modes, explicit rating refresh, and a slow wall cannot overwrite charts", async t => {
   let resolveDelayed;
-  const { $, openWall, calls } = await setup(t, 390, null,
+  const { $, all, openWall, calls } = await setup(t, 390, null,
     url => url.endsWith("?refresh=1") ? new Promise(resolve => { resolveDelayed = resolve; }) : response(wallData));
   await openWall();
-  $(".yy-modes button:last-child").click();
-  const before = $(".yy-name").textContent;
+  const names = () => all(".yy-name").map(el => el.textContent);
+  const before = names();
   $(".yy-more").click();
-  assert.notEqual($(".yy-name").textContent, before);
+  assert.notDeepEqual(names(), before);
   assert.equal($(".yy-reason"), null);
   $(".yy-modes button:first-child").click();
-  assert.equal($(".yy-name").textContent, "演示 & 电影");
+  assert.ok(all(".yy-reason").some(reason => reason.textContent.includes("契合度 96")));
   $(".yy-refresh").click();
   assert.equal(calls.at(-1).url, "/api/yingyu/wall?refresh=1");
   $(".yy-tabs button:last-child").click();
@@ -562,7 +563,7 @@ test("CSV preview, filtered payload, confirmed local import and deliberate clear
   const { $, w, calls, openWall } = ui;
   await openWall();
   const writes = () => calls.filter(c => c.url.includes("/ratings"));
-  await upload(ui, '\ufeff片名,我的评分,豆瓣链接,年份,短评\r\n"风,声",4,https://catalog.invalid/subject/1234/,2022,"只有我看得到\n不上传"\r\n另一个片名 (2013),,,"",私密内容');
+  await upload(ui, '\ufeff片名,我的评分,豆瓣链接,年份,短评\r\n"风,声",4,https://movie.douban.com/subject/1234/,2022,"只有我看得到\n不上传"\r\n另一个片名 (2013),,,"",私密内容');
   assert.equal(writes().length, 0);
   assert.match($(".yy-import-prompt").textContent, /2 条已看.*1 条有个人评分/);
   $(".yy-import-prompt .primary").click();
@@ -633,23 +634,29 @@ test("Sync polling keeps the grid stable between first available scores and comp
   assert.equal($(".yy-reason"), null);
   const first = $(".yy-card");
   await poll();
-  assert.notEqual($(".yy-card"), first);
+  assert.equal($(".yy-card"), first);
   assert.match($(".yy-sync").textContent, /仍在同步.*已同步的评分推荐/);
-  assert.match($(".yy-reason").textContent, /契合度 96/);
+  assert.equal($(".yy-reason"), null);
+  assert.equal($(".yy-modes button:first-child").disabled, false);
   assert.equal($(".yy-partial"), null);
+  $(".yy-modes button:first-child").click();
+  assert.ok($(".yy-reason"));
   pickFacet(w, $, ".yy-region", "日本");
   const scored = $(".yy-card");
+  const smartHistoryBefore = w.localStorage.getItem("pi.yingyu.recent-smart-posters");
   $(".yy-scroll").scrollTop = 188;
   await poll();
   assert.equal(scored, $(".yy-card"));
   assert.match($(".yy-intro").textContent, /已看 52/);
   assert.equal($(".yy-scroll").scrollTop, 188);
   await poll();
-  assert.notEqual(scored, $(".yy-card"));
+  assert.equal(scored, $(".yy-card"));
+  assert.equal($(".yy-scroll").scrollTop, 188);
   assert.match($(".yy-intro").textContent, /已看 73/);
   assert.equal($(".yy-region").value, "日本");
   assert.equal($(".yy-sync"), null);
   assert.equal(next, null);
+  assert.equal(w.localStorage.getItem("pi.yingyu.recent-smart-posters"), smartHistoryBefore);
   assert.equal(calls.filter(c => c.url === "/api/yingyu/wall").length, 4);
   assert.ok(!calls.some(c => c.url.includes("?refresh=1")));
 });
@@ -660,17 +667,20 @@ test("Completed partial history is labelled, offers import and never invents per
   await openWall();
   assert.match($(".yy-partial").textContent, /部分公开已看或上次缓存/);
   assert.ok($(".yy-import"));
+  $(".yy-modes button:first-child").click();
   assert.ok($(".yy-reason"));
   assert.equal($(".yy-sync"), null);
 });
 
 test("Smart batches mix genres and regions across nearby scores without duplicates", async t => {
   const items = Array.from({length:120}, (_,i) => ({
-    ...entries[i < 75 ? 0 : 1], id: "film" + i, title: "示例" + i + "集",
-    score: i < 75 ? 96 : 93
+    ...entries[i % 2], id: "film" + i, title: "示例" + i + "集",
+    score: i % 2 ? 96 : 93
   }));
-  const { $, all, openWall } = await setup(t, 390, null, () => response({profile,items}));
+  const { $, all, openWall } = await setup(t, 390, null, () => response({profile,items}), null,
+    window => { window.Math.random = () => 0.5; });
   await openWall();
+  $(".yy-modes button:first-child").click();
   const names = () => all(".yy-name").map(el => el.textContent);
   const first = names();
   assert.equal(new Set(all(".yy-reason").slice(0,5).map(el => el.textContent)).size, 2);
@@ -679,4 +689,242 @@ test("Smart batches mix genres and regions across nearby scores without duplicat
   $(".yy-more").click();
   assert.deepEqual([first.length, second.length, names().length], [48,48,24]);
   assert.equal(new Set([...first,...second,...names()]).size, 120);
+});
+
+test("Each new poster-wall opening uses the full random pool and excludes the previous batch", async t => {
+  const items = Array.from({ length: 240 }, (_, i) => ({
+    ...entries[0], id: String(1000 + i), title: "全量候选" + i,
+    score: i < 180 ? 99 : 1
+  }));
+  // A fixed shuffle makes overlap checks independent of chance.
+  const fixedRandom = w => { w.Math.random = () => 0; };
+  const init = onWindow => setup(t, 390, null, () => response({ profile, items }), null, onWindow);
+  const { $, all, openWall, w } = await init(fixedRandom);
+  const names = () => all(".yy-name").map(el => el.textContent);
+  await openWall();
+  assert.equal($(".yy-modes button:last-child").getAttribute("aria-pressed"), "true");
+  const first = names();
+  assert.equal(first.length, 48);
+
+  $(".yy-tabs button:last-child").click();
+  await tick();
+  $(".yy-tabs button:first-child").click();
+  await tick();
+  assert.deepEqual(names(), first);
+
+  $(".yy-head .icon-close").click();
+  await openWall();
+  const second = names();
+  assert.equal(second.length, 48);
+  assert.equal(new Set([...first, ...second]).size, 96);
+
+  // A reload still excludes the saved previous page and keeps all candidates.
+  const reloaded = await init(window => {
+    window.Math.random = () => 0.999999;
+    const [latest] = JSON.parse(w.localStorage.getItem("pi.yingyu.recent-posters"));
+    assert.equal(latest.length, 48);
+    // An older install stored only the previous batch.
+    window.localStorage.setItem("pi.yingyu.last-posters", JSON.stringify(latest));
+  });
+  await reloaded.openWall();
+  const third = reloaded.all(".yy-name").map(el => el.textContent);
+  assert.equal(third.length, 48);
+  assert.equal(new Set([...second, ...third]).size, 96);
+
+  const fullPool = [...third];
+  for (let batch = 0; batch < 4; batch++) {
+    reloaded.$(".yy-more").click();
+    fullPool.push(...reloaded.all(".yy-name").map(el => el.textContent));
+  }
+  assert.equal(new Set(fullPool).size, 240);
+  assert.ok(fullPool.slice(0, 192).includes("全量候选239"));
+  reloaded.$(".yy-modes button:first-child").click();
+  assert.equal(reloaded.$(".yy-modes button:first-child").getAttribute("aria-pressed"), "true");
+  reloaded.$(".yy-head .icon-close").click();
+  await reloaded.openWall();
+  assert.equal(reloaded.$(".yy-modes button:first-child").getAttribute("aria-pressed"), "true");
+});
+
+test("A narrow filter keeps as many posters as possible and changes identical ordering", async t => {
+  const items = Array.from({ length: 70 }, (_, i) => ({
+    ...entries[0], id: String(3000 + i), title: "筛选候选" + i, year: i < 2 ? 2012 : 2013
+  }));
+  const { $, all, w, openWall } = await setup(t, 390, null, () => response({ profile, items }), null,
+    window => { window.Math.random = () => 0.999999; });
+  const names = () => all(".yy-name").map(el => el.textContent);
+  const reopen = async () => { $(".yy-head .icon-close").click(); await openWall(); };
+  await openWall();
+  const first = names();
+  await reopen();
+  assert.equal(new Set([...first, ...names()]).size, 70);
+  pickFacet(w, $, ".yy-year", "2012");
+  const small = names();
+  assert.equal(small.length, 2);
+  await reopen();
+  assert.equal($(".yy-year").value, "2012");
+  assert.deepEqual(names(), [...small].reverse());
+});
+
+test("Smart mode draws beyond the old 180-title band and retains filters and four-batch history", async t => {
+  const items = Array.from({ length: 366 }, (_, i) => ({
+    ...entries[0], id: String(4000 + i), title: "口味候选" + i,
+    regions: [i < 360 ? "日本" : "美国"], score: i < 180 ? 94 : 47
+  }));
+  const seedRandom = window => {
+    let state = 90210;
+    window.Math.random = () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state / 2 ** 32;
+    };
+  };
+  const { $, all, w, openWall } = await setup(t, 390, null, () => response({ profile, items }), null, seedRandom);
+  const names = () => all(".yy-name").map(el => Number(el.textContent.slice("口味候选".length)));
+  const smart = () => $(".yy-modes button:first-child").click();
+  const next = () => $(".yy-more").click();
+  await openWall();
+  pickFacet(w, $, ".yy-region", "日本");
+  smart();
+  const first = names();
+  const highMatches = first.filter(i => i < 180).length;
+  assert.ok(highMatches >= 32 && highMatches < 48, "Favor high matches while sampling from outside the old band");
+  next();
+  const second = names();
+  next();
+  const third = names();
+
+  $(".yy-modes button:last-child").click();
+  smart();
+  const fourth = names();
+  $(".yy-head .icon-close").click();
+  await openWall();
+  assert.equal($(".yy-modes button:first-child").getAttribute("aria-pressed"), "true");
+  const fifth = names();
+  assert.equal($(".yy-region").value, "日本");
+  const combined = [...first, ...second, ...third, ...fourth, ...fifth];
+  assert.equal(combined.length, 5 * 48);
+  assert.equal(new Set(combined).size, combined.length);
+  assert.ok(combined.every(i => i < 360));
+  const saved = JSON.parse(w.localStorage.getItem("pi.yingyu.recent-smart-posters"));
+  assert.equal(saved.length, 4);
+  assert.deepEqual(saved[0], fifth.map(i => "douban:" + (4000 + i)));
+
+  $(".yy-tabs button:last-child").click();
+  await tick();
+  $(".yy-tabs button:first-child").click();
+  await tick();
+  assert.deepEqual(names(), fifth);
+  assert.deepEqual(JSON.parse(w.localStorage.getItem("pi.yingyu.recent-smart-posters")), saved);
+});
+
+test("Smart mode prioritizes the last smart page after an intervening random page", async t => {
+  const items = Array.from({ length: 96 }, (_, i) => ({
+    ...entries[0], id: String(6000 + i), title: "换批候选" + i, year: i < 2 ? 2012 : 2013
+  }));
+  const { $, all, w, openWall } = await setup(t, 390, null, () => response({ profile, items }), null,
+    window => { window.Math.random = () => 0.5; });
+  const names = () => all(".yy-name").map(el => el.textContent);
+  await openWall();
+  $(".yy-modes button:first-child").click();
+  const first = names();
+  $(".yy-modes button:last-child").click();
+  $(".yy-modes button:first-child").click();
+  assert.equal(new Set([...first, ...names()]).size, 96);
+
+  pickFacet(w, $, ".yy-year", "2012");
+  const narrow = names();
+  assert.equal($(".yy-more").disabled, false);
+  $(".yy-more").click();
+  assert.equal($(".yy-year").value, "2012");
+  assert.deepEqual(names(), [...narrow].reverse());
+});
+
+const wallPrefsKey = "pi.yingyu.wall-preferences";
+for (const mode of ["smart", "random"]) test("Poster preferences and recent batches survive close and page reload in " + mode, async t => {
+  const selected = { kind: "movie", region: "日本", year: "d2010", genre: "喜剧" };
+  const matching = { ...entries[2], regions: ["日本"] };
+  const items = Array.from({ length: 260 }, (_, i) => ({
+    ...matching, id: String(10000 + i), title: "筛选匹配" + i
+  }));
+  const offFilter = [
+    { kind: "tv" }, { regions: ["美国"] }, { year: 2021 }, { genres: ["动画"] }
+  ].map((field, i) => ({ ...matching, ...field, id: String(20000 + i), title: "筛选之外" + i }));
+  const setupWall = onWindow => setup(t, 390, null, () => response({ profile, items: [...items, ...offFilter] }),
+    null, window => { window.Math.random = () => 0.5; onWindow?.(window); });
+  const ui = await setupWall();
+  await ui.openWall();
+  ui.$(".yy-modes button:first-child").click();
+  if (mode === "random") ui.$(".yy-modes button:last-child").click();
+  for (const [id, value] of Object.entries(selected)) pickFacet(ui.w, ui.$, ".yy-" + id, value);
+
+  function readBatch(view) {
+    assert.equal(view.$(".yy-modes .active").textContent, mode === "smart" ? "智能推荐" : "随机探索");
+    for (const [id, value] of Object.entries(selected)) assert.equal(view.$(".yy-facets .yy-" + id).value, value);
+    const names = view.all(".yy-name").map(el => el.textContent);
+    assert.equal(names.length, 48);
+    assert.ok(names.every(name => name.startsWith("筛选匹配")));
+    return names;
+  }
+  const first = readBatch(ui);
+  ui.$(".yy-head .icon-close").click();
+  await ui.openWall();
+  const second = readBatch(ui);
+  const reloaded = await setupWall(window => {
+    for (const [key, value] of Object.entries(ui.w.localStorage)) {
+      if (key.startsWith("pi.yingyu.")) window.localStorage.setItem(key, value);
+    }
+  });
+  await reloaded.openWall();
+  const third = readBatch(reloaded);
+  assert.equal(new Set([...first, ...second, ...third]).size, 144);
+  assert.deepEqual(JSON.parse(reloaded.w.localStorage.getItem(wallPrefsKey)), { mode, facets: selected });
+});
+
+test("Temporary score and filter gaps preserve preferences until explicitly changed or cleared", async t => {
+  const japan = entries[2];
+  const usa = { ...japan, id: "456789", title: "其他地区", regions: ["美国"] };
+  const stored = { mode: "smart", facets: { kind: "movie", region: "日本", year: "2011", genre: "喜剧" } };
+  let data = { profile: { ...profile, status: "unavailable" }, items: [usa] };
+  const { $, w, openWall } = await setup(t, 390, null, () => response(data), null,
+    window => { window.localStorage.setItem(wallPrefsKey, JSON.stringify(stored)); });
+  const prefs = () => JSON.parse(w.localStorage.getItem(wallPrefsKey));
+  await openWall();
+  assert.equal($(".yy-modes .active").textContent, "随机探索");
+  assert.equal($(".yy-modes button:first-child").disabled, true);
+  assert.equal($(".yy-region").value, "日本");
+  assert.match($(".yy-summary").textContent, /没有符合条件/);
+  pickFacet(w, $, ".yy-year", "d2010");
+  assert.deepEqual(prefs(), { mode: "smart", facets: { ...stored.facets, year: "d2010" } });
+
+  data = { profile, items: [japan, usa] };
+  $(".yy-refresh").click();
+  await tick();
+  assert.equal($(".yy-modes .active").textContent, "智能推荐");
+  assert.equal($(".yy-name").textContent, filmData.title);
+
+  data = { profile: { ...profile, status: "unavailable" }, items: [usa] };
+  $(".yy-refresh").click();
+  await tick();
+  $(".yy-modes button:last-child").click();
+  assert.equal(prefs().mode, "random");
+  $(".yy-reset").click();
+  assert.deepEqual(prefs(), { mode: "random", facets: {} });
+  data = { profile, items: [japan, usa] };
+  $(".yy-head .icon-close").click();
+  await openWall();
+  assert.equal($(".yy-modes .active").textContent, "随机探索");
+  assert.ok(Object.keys(stored.facets).every(id => $(".yy-facets .yy-" + id).value === ""));
+});
+
+test("Poster preferences still work within the page with browser storage unavailable", async t => {
+  const { $, w, openWall } = await setup(t, 390, null, () => response(wallData), null, window => {
+    Object.defineProperty(window, "localStorage", { get() { throw new Error("disabled"); } });
+  });
+  await openWall();
+  $(".yy-modes button:first-child").click();
+  pickFacet(w, $, ".yy-year", "2011");
+  $(".yy-head .icon-close").click();
+  await openWall();
+  assert.equal($(".yy-modes .active").textContent, "智能推荐");
+  assert.equal($(".yy-year").value, "2011");
+  assert.equal($(".yy-name").textContent, filmData.title);
 });

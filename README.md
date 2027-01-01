@@ -6,7 +6,7 @@
 
 基于 [Cue](https://github.com/Mukicheung/Cue) 二次开发。可单独运行，无需 115 账号。选择下载组件后，可以在同一页面使用迅雷和 Motrix Server。
 
-[安装指南](docs/INSTALL.md) · [Docker Hub](https://hub.docker.com/r/sexyfeifan/pi) · [来源与许可](NOTICE.md)
+[安装指南](docs/INSTALL.md) · [可选接入 MovieClaw](docs/MOVIECLAW.md) · [Docker Hub](https://hub.docker.com/r/sexyfeifan/pi) · [来源与许可](NOTICE.md)
 
 ## 开始使用
 
@@ -27,7 +27,7 @@ cd Pi
 
 先运行 `./install.sh --check both` 可以只查看组合，不启动服务。默认从安装主机打开 [派](http://localhost:8766)。下载器面板也只监听本机。首次使用迅雷需在[迅雷面板](http://localhost:2345)登录。切换组合和从 NAS 远程访问前，请先读[安装指南](docs/INSTALL.md)。
 
-只想体验海报墙和搜片，也可以直接启动单容器。
+要体验当前分支的海报墙功能，可[从源码构建 Docker 镜像](docs/INSTALL.md#用当前源码构建-pi)。只想体验已发布的版本，也可以直接启动单容器。
 
 ```sh
 docker run -d --name pi -p 127.0.0.1:8766:8766 -v pi-data:/data sexyfeifan/pi:1.0.2
@@ -35,7 +35,7 @@ docker run -d --name pi -p 127.0.0.1:8766:8766 -v pi-data:/data sexyfeifan/pi:1.
 
 ## 找一部想看的电影
 
-- **海报墙**每批最多 48 部。选择电影或剧集，再按地区、年份和类型筛选。智能推荐根据已看记录和星级偏好排序，随机探索会混入不同风格的作品。
+- **海报墙**每批最多 48 部。智能推荐从符合筛选的影片中按豆瓣口味契合度加权抽取。浏览器记住上次的推荐模式、分类、地区、年份和类型。重开或刷新后重新抽取，优先避开最近的海报。
 - **我的评分**支持读取公开可见的豆瓣已看，也可以导入自己的 CSV 或 JSON。个人记录保存在部署端。公开记录可能不完整。
 - **影片详情**展示海报、简介、导演、演员和可用的豆瓣、IMDb、TMDB 评分。IMDb 评分经 Cinemeta 获取。要显示 TMDB 分数，请在本地 `.env` 配置 `TMDB_READ_TOKEN`。查不到或无法确认是同一部影片时显示“暂无”。
 - **平台热榜**可在八个平台之间切换，保留上次可用片单并显示时间。六个平台可尝试匿名更新。公开镜像中的 Disney+ 和 HBO Max 默认使用随版本提供的片单快照。配置同一个 `TMDB_READ_TOKEN` 后，也可按美国区可看内容的 TMDB 热门排序更新这两个平台。数据源的访问限制会影响时效。海报缓存上限 96 MiB，保留最多 30 天。
@@ -63,7 +63,7 @@ docker run -d --name pi -p 127.0.0.1:8766:8766 -v pi-data:/data sexyfeifan/pi:1.
 
 ### 本地入库
 
-两个下载器共用独立的 `incoming/Cue` 目录。后台在同一文件系统上将符合条件的已完成电影硬链接到 `ready`，剧集仅下载。可把 `ready` 交给 MovieClaw 等媒体管理工具监控。新安装不会自动添加或更改其他软件的媒体库、监控规则或下载目录。
+两个下载器共用独立的 `incoming/Cue` 目录。后台在同一文件系统上将符合条件的已完成电影硬链接到 `ready`，剧集保留在下载目录。派可独立选片、搜片和管理下载。希望自动整理电影时，可以单独安装 MovieClaw，并为派的 `ready` 目录建立专用入库规则。[MovieClaw 安装与接入](docs/MOVIECLAW.md)
 
 派可读取[可选的 MovieClaw 核验结果](docs/INSTALL.md#movieclaw-入库核验)。有对应证据才显示「已入库」。未配置核验时，派只显示文件已交给待入库目录。
 

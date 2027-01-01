@@ -195,14 +195,20 @@
   for (const [id, label] of Object.entries({kind: "分类", region: "地区", year: "年份", genre: "影片类型"})) {
     const select = node("select", "yy-" + id);
     select.setAttribute("aria-label", label);
-    select.addEventListener("change", () => drawBatch());
+    select.addEventListener("change", () => {
+      wallPreferences.facets[id] = select.value;
+      saveWallPreferences();
+      drawBatch();
+    });
     const wrap = node("label");
     wrap.append(node("span", "", label), select);
     facets.append(wrap);
     facetInputs[id] = select;
   }
   const reset = button("text-link yy-reset", "清空筛选", () => {
+    wallPreferences.facets = {};
     for (const select of Object.values(facetInputs)) select.value = "";
+    saveWallPreferences();
     drawBatch();
   });
   wall.append(profileBox, result, wallActions, facets);
@@ -250,7 +256,14 @@
   let feed = null;
   let stale = false;
   let page = "wall";
-  let wallData = null, pollTimer, order = [], offset = 0, mode = "random", manualMode = false;
+  const batchSize = 48;
+  const preferencesStorageKey = "pi.yingyu.wall-preferences";
+  const posterStorageKey = "pi.yingyu.recent-posters";
+  const smartStorageKey = "pi.yingyu.recent-smart-posters";
+  const historyLimit = 4;
+  let wallPreferences = { mode: "random", facets: {} };
+  let posterHistory = [], smartHistory = [];
+  let wallData = null, pollTimer, order = [], offset = 0, mode = "random";
   let writing = false;
   const positions = { wall: 0, charts: 0 };
   let resume = false;
@@ -283,6 +296,12 @@
 
   function show(next, returning = false) {
     if (panel.open && page === next) return;
+    const fresh = !panel.open && !returning;
+    if (fresh) {
+      restoreWallPreferences();
+      order = [];
+      positions.wall = 0;
+    }
     leaveDetail(false);
     if (!returning) { searched = ""; returnTo = null; }
     if (panel.open) positions[page] = scroll.scrollTop;
@@ -309,7 +328,10 @@
       return;
     }
     resume = true;
-    if (isWall) loadWall(false);
+    if (isWall && !fresh && wallData && order.length) {
+      renderBatch();
+      scheduleRefresh();
+    } else if (isWall) loadWall(false);
     else load(false);
   }
   // The native drawer is rebuilt for search results and changes in quality.
@@ -711,6 +733,12 @@
     else if (!checked) load(false);
   }
 
+  function wallTitleKey({ kind, title, year }) {
+    return [kind, title.normalize("NFKC").toLowerCase().replace(/\s/g, ""), year].join("|");
+  }
+  function wallKey(item) {
+    return item.id ? "douban:" + item.id : wallTitleKey(item);
+  }
   function normalizeWall(data) {
     if (!Array.isArray(data?.items) || !data.profile) throw new Error();
     const p = data.profile;
@@ -726,12 +754,13 @@
       const title = clean(v?.title, 100);
       if (!title || !["movie", "tv"].includes(v.kind)) continue;
       const year = /^\d{4}$/.test(String(v.year)) ? String(v.year) : "";
-      const key = [v.kind, title.normalize("NFKC").toLowerCase().replace(/\s/g, ""), year].join("|");
-      if (names.has(key) || (v.id && ids.has(v.id))) continue;
+      const key = wallTitleKey({ kind: v.kind, title, year });
+      const id = /^[1-9]\d{0,11}$/.test(String(v.id)) ? String(v.id) : "";
+      if (names.has(key) || (id && ids.has(id))) continue;
       names.add(key);
-      if (v.id) ids.add(v.id);
+      if (id) ids.add(id);
       items.push({
-        id: /^[1-9]\d{0,11}$/.test(String(v.id)) ? String(v.id) : "",
+        id,
         title, year, kind: v.kind, poster: poster(v.poster), genres: fields(v.genres), regions: fields(v.regions),
         rating: Number.isFinite(v.rating) && v.rating > 0 && v.rating <= 10 ? v.rating : null,
         score: personalized && Number.isFinite(v.score) && v.score >= 0 && v.score <= 100 ? v.score : null,
@@ -741,26 +770,54 @@
     return { profile, items, personalized: items.some(item => item.score != null) };
   }
 
+  function restoreWallPreferences() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(preferencesStorageKey));
+      if (!saved || typeof saved !== "object" || Array.isArray(saved)) return;
+      const { kind, year, region, genre } = saved.facets || {};
+      wallPreferences = {
+        mode: saved.mode === "smart" ? "smart" : "random",
+        facets: {
+          kind: kind === "movie" || kind === "tv" ? kind : "",
+          year: typeof year === "string" && /^(?:\d{4}|d\d{3}0)$/.test(year) ? year : "",
+          region: clean(region, 40),
+          genre: clean(genre, 40)
+        }
+      };
+    } catch {}
+  }
+  function saveWallPreferences() {
+    try { localStorage.setItem(preferencesStorageKey, JSON.stringify(wallPreferences)); } catch {}
+  }
   function fillFacets() {
-    function options(select, values) {
-      const chosen = select.value;
+    function options(key, values) {
+      const chosen = wallPreferences.facets[key] || "";
+      // Keep an applied filter even when this response has no matching option.
+      if (chosen && !values.some(([id]) => id === chosen)) {
+        const label = key === "year" && chosen.startsWith("d") ? chosen.slice(1) + " 年代" : chosen;
+        values.unshift([chosen, label]);
+      }
+      const select = facetInputs[key];
       select.replaceChildren(new Option("全部", ""), ...values.map(([id, label]) => new Option(label, id)));
-      if (values.some(([id]) => id === chosen)) select.value = chosen;
+      select.value = chosen;
     }
     const values = key => [...new Set(wallData.items.flatMap(t => t[key]).filter(Boolean))];
     const chinese = key => values(key).sort((a, b) => a.localeCompare(b, "zh-CN")).map(v => [v, v]);
-    options(facetInputs.kind, [["movie", "电影"], ["tv", "剧集"]]);
-    options(facetInputs.region, chinese("regions"));
-    options(facetInputs.genre, chinese("genres"));
+    options("kind", [["movie", "电影"], ["tv", "剧集"]]);
+    options("region", chinese("regions"));
+    options("genre", chinese("genres"));
     const years = values("year").sort().reverse();
     const decades = [...new Set(years.map(y => y.slice(0, 3) + "0"))];
-    options(facetInputs.year, [...decades.map(d => ["d" + d, d + " 年代"]), ...years.map(y => [y, y])]);
+    options("year", [...decades.map(d => ["d" + d, d + " 年代"]), ...years.map(y => [y, y])]);
   }
   function chooseMode(next) {
-    if (!wallData || mode === next || (next === "smart" && !wallData.personalized)) return;
-    manualMode = true;
-    mode = next;
-    drawBatch();
+    if (!wallData || wallPreferences.mode === next || (next === "smart" && !wallData.personalized)) return;
+    wallPreferences.mode = next;
+    saveWallPreferences();
+    if (mode !== next) {
+      mode = next;
+      drawBatch();
+    }
   }
   function filtered() {
     const { kind, year, region, genre } = facetInputs;
@@ -771,69 +828,126 @@
       (!year.value || (year.value.startsWith("d") ? t.year.startsWith(year.value.slice(1, 4)) : year.value === t.year))
     );
   }
-  function shuffle(items, last) {
+  function validPosterBatch(batch) {
+    return Array.isArray(batch) && batch.length > 0 && batch.length <= batchSize &&
+      batch.every(key => typeof key === "string");
+  }
+  function readPosterHistory(key) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(key));
+      if (Array.isArray(saved) && saved.length <= historyLimit && saved.every(validPosterBatch)) return saved;
+    } catch {}
+    return null;
+  }
+  function recentPosters() {
+    const saved = readPosterHistory(posterStorageKey);
+    if (saved) return saved;
+    if (posterHistory.length) return posterHistory;
+    try {
+      const legacy = JSON.parse(localStorage.getItem("pi.yingyu.last-posters"));
+      if (validPosterBatch(legacy)) return [legacy];
+    } catch {}
+    return [];
+  }
+  function posterRecency(batches) {
+    const recency = new Map();
+    for (const [index, keys] of batches.entries()) {
+      for (const key of keys) {
+        if (!recency.has(key)) recency.set(key, batches.length - index);
+      }
+    }
+    return recency;
+  }
+  function randomOrder(items, recent) {
     for (let i = items.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [items[i], items[j]] = [items[j], items[i]];
     }
-    if (items.length > 1 && items[0] === last) items.push(items.shift());
+    const recency = posterRecency(recent);
+    // Keep the shuffled order among titles last seen in the same batch.
+    return items.map(item => ({ item, age: recency.get(wallKey(item)) || 0 }))
+      .sort((a, b) => a.age - b.age).map(entry => entry.item);
   }
-  // Preserve the user's filters and the original score. Reorder only the unseen
-  // candidates and spread similar subjects and seasons across successive rows.
-  function varyPage(rows, start, size) {
-    if (rows.length <= size) return;
-    const counts = new Map();
-    const bump = key => counts.set(key, (counts.get(key) || 0) + 1);
-    const features = item => [
-      ["题材" + (item.genres[0] || ""), 2.5],
-      ["地区" + (item.regions[0] || ""), 2],
-      ["推荐" + item.reason, 4],
-      ["系列" + item.title.replace(/(?:\s*第[一二三四五六七八九十百0-9]+季|[：:·].*|[0-9]+)$/u, ""), 18],
-      ["分类" + item.kind, 1.4]
-    ];
-    // Random jitter within a score band, with an explicit penalty for near repeats.
-    const choices = rows.slice(start, start + 180).map(item => ({
-      item, keys: features(item), weight: (item.score ?? -20) + ((item.rating ?? 7) - 7) * 1.3 + Math.random() * 7
-    }));
-    const chosen = [];
-    while (choices.length && chosen.length < size) {
-      const last = chosen.at(-1);
-      let best = 0, high = -Infinity;
-      for (let i = 0; i < choices.length; i++) {
-        const c = choices[i];
-        let value = c.weight;
-        for (const [key, cost] of c.keys) value -= (counts.get(key) || 0) * cost;
-        if (last && c.item.reason === last.reason) value -= 6;
-        if (value > high) { best = i; high = value; }
-      }
-      const selected = choices.splice(best, 1)[0];
-      chosen.push(selected.item);
-      for (const [key] of selected.keys) bump(key);
+  function sameBatch(a, b) {
+    return a.length === b.length && a.every((key, index) => key === b[index]);
+  }
+  function rememberBatch(keys, recent, smartBatches) {
+    if (!keys.length) return;
+    if (!sameBatch(keys, recent[0] || [])) {
+      posterHistory = [keys, ...recent].slice(0, historyLimit);
+      try { localStorage.setItem(posterStorageKey, JSON.stringify(posterHistory)); } catch {}
     }
-    rows.splice(start, chosen.length + choices.length, ...chosen, ...choices.map(c => c.item));
+    if (!smartBatches || sameBatch(keys, smartBatches[0] || [])) return;
+    smartHistory = [keys, ...smartBatches].slice(0, historyLimit);
+    try { localStorage.setItem(smartStorageKey, JSON.stringify(smartHistory)); } catch {}
+  }
+  function smartOrder(items, recent, smartBatches) {
+    const [lastSmart = [], ...olderSmart] = smartBatches;
+    const [latest = [], ...earlier] = recent;
+    const recency = posterRecency([lastSmart, latest, ...olderSmart, ...earlier]);
+    return items.map(item => {
+      // Higher taste scores get higher odds; every eligible title can enter.
+      const weight = 2 ** (((item.score ?? 35) - 50) / 24);
+      return { item, recency: recency.get(wallKey(item)) || 0, draw: -Math.log1p(-Math.random()) / weight };
+    }).sort((a, b) => a.recency - b.recency || a.draw - b.draw).map(entry => entry.item);
+  }
+  function diversifySmartBatch(items) {
+    const series = title => title.replace(/(?:\s*第[一二三四五六七八九十百0-9]+季|[：:·].*)$/u, "");
+    const close = (before, entry) =>
+      (series(before.title) === series(entry.title) ? 8 : 0) +
+      (before.genres[0] && before.genres[0] === entry.genres[0] ? 2 : 0) +
+      (before.regions[0] && before.regions[0] === entry.regions[0] ? 1 : 0);
+    for (let i = 1; i < items.length; i++) {
+      let best = i, cost = close(items[i - 1], items[i]);
+      for (let j = i + 1; j < items.length; j++) {
+        const candidate = close(items[i - 1], items[j]) + 0.05 * (j - i);
+        if (candidate < cost) { best = j; cost = candidate; }
+      }
+      if (best !== i) items.splice(i, 0, items.splice(best, 1)[0]);
+    }
   }
   function drawBatch(next = false) {
     if (!wallData) return;
-    const batch = 48;
-    if (!next || offset + batch >= order.length) {
-      const previous = order[offset];
+    const advancing = next && offset + batchSize < order.length;
+    if (advancing) offset += batchSize;
+    else {
       order = filtered();
       offset = 0;
-      if (mode === "smart") order.sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || (b.rating ?? -1) - (a.rating ?? -1));
-      else shuffle(order, previous);
-    } else offset += batch;
-    if (mode === "smart") varyPage(order, offset, batch);
+    }
+    const recent = recentPosters();
+    const smartBatches = mode === "smart" ? (readPosterHistory(smartStorageKey) || smartHistory) : null;
+    if (smartBatches) {
+      // Resample the entire remaining pool each time without repeating this round.
+      const candidates = smartOrder(order.slice(offset), recent, smartBatches);
+      const visible = candidates.slice(0, batchSize);
+      diversifySmartBatch(visible);
+      order.splice(offset, order.length - offset, ...visible, ...candidates.slice(batchSize));
+    } else if (!advancing) order = randomOrder(order, recent);
 
+    const current = order.slice(offset, offset + batchSize).map(wallKey);
+    const prior = smartBatches?.[0] || recent[0] || [];
+    if (current.length > 1 && sameBatch(current, prior)) {
+      const swap = 1 + Math.floor(Math.random() * (current.length - 1));
+      [order[offset], order[offset + swap]] = [order[offset + swap], order[offset]];
+      [current[0], current[swap]] = [current[swap], current[0]];
+    }
+    renderBatch();
+    rememberBatch(current, recent, smartBatches);
+  }
+  function updateSmart() {
+    smart.disabled = !wallData.personalized;
+    smart.title = smart.disabled ? "匹配到已评分的影片后可用" : "按契合度从全部符合筛选的影片中抽取，优先避开最近几批";
+  }
+  function renderBatch() {
     for (const [btn, checked] of [[smart, mode === "smart"], [random, mode === "random"]]) {
       btn.classList.toggle("active", checked);
       btn.setAttribute("aria-pressed", String(checked));
     }
-    smart.disabled = !wallData.personalized;
-    smart.title = smart.disabled ? "匹配到已评分的影片后可用" : "结合个人契合度，穿插不同题材与地区";
-    more.disabled = order.length < 2 || (mode === "smart" && order.length <= batch);
+    updateSmart();
+    more.disabled = order.length < 2;
     reset.hidden = !Object.values(facetInputs).some(s => s.value);
-    const visible = order.slice(offset, offset + batch);
-    const hint = order.length > batch ? "第 " + (1 + offset / batch) + " / " + Math.ceil(order.length / batch) + " 批 · " : "";
+    const visible = order.slice(offset, offset + batchSize);
+    const hint = order.length > batchSize ? "第 " + (1 + offset / batchSize) + " / " + Math.ceil(order.length / batchSize) + " 批 · " : "";
     summary.textContent = order.length ? hint + "共 " + order.length + " 部 · 点击海报查看详情" :
       wallData.items.length ? "没有符合条件的影片，请调整筛选。" : "暂时没有海报，请稍后刷新。";
     renderedKey = "";
@@ -939,12 +1053,21 @@
         return;
       }
       if (silent) { positions.wall = scroll.scrollTop; resume = true; }
+      const previousMode = mode;
       wallData = data;
-      if (!wallData.personalized) mode = "random";
-      else if (!manualMode) mode = "smart";
+      mode = wallData.personalized ? wallPreferences.mode : "random";
       wall.hidden = false;
       profilePanel();
       fillFacets();
+      if (silent && mode === previousMode && order.length) {
+        const eligible = new Map(filtered().map(item => [wallKey(item), item]));
+        if (eligible.size === order.length && order.every(item => eligible.has(wallKey(item)))) {
+          order = order.map(item => eligible.get(wallKey(item)));
+          updateSmart();
+          resume = false;
+          return;
+        }
+      }
       drawBatch();
     } catch (e) {
       if (active !== ctrl) return;
